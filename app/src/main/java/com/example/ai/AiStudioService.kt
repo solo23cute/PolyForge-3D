@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.util.Log
 import com.example.mesh.MeshBuilder
 import com.example.mesh.SeamlessTextureProcessor
+import com.example.mesh.TextureUpscaler
 import com.example.model.BlueprintPart
 import com.example.model.CustomTextureMap
 import com.example.model.DetailLevel
@@ -349,6 +350,84 @@ class AiStudioService {
             argbPixels = seamlessPixels,
             pngBytes = pngOut.toByteArray(),
             tileScale = tileScale.coerceIn(1f, 6f)
+        )
+    }
+
+    /**
+     * Redraws an existing texture with Firebase AI so it gains real surface
+     * micro-detail, then returns it at the requested size. The result is blended
+     * across the edges so it still tiles.
+     */
+    suspend fun upscaleTextureWithAi(
+        texture: CustomTextureMap,
+        factor: Int
+    ): CustomTextureMap {
+        if (texture.width < 2 || texture.height < 2 ||
+            texture.argbPixels.size != texture.width * texture.height
+        ) {
+            throw IllegalStateException("This texture has no pixel data to upscale.")
+        }
+        val targetSide = (maxOf(texture.width, texture.height) * factor)
+            .coerceAtMost(TextureUpscaler.MAX_DIMENSION)
+        val source = Bitmap.createBitmap(
+            texture.argbPixels,
+            texture.width,
+            texture.height,
+            Bitmap.Config.ARGB_8888
+        )
+        val enhancementPrompt = buildString {
+            append("Enhance this seamless tileable PBR albedo surface texture map. ")
+            append("Keep the same material, pattern, layout, color palette and 1:1 square framing. ")
+            append("Add real fine surface micro-detail that fits the material: ")
+            append("grain, pores, scratches, fine fibers, micro-normal ridges and crisp edge highlights. ")
+            append("Even diffuse lighting with no perspective. ")
+            append("The image must stay seamless: the left edge matches the right edge and the top edge matches the bottom edge. ")
+            append("No borders, labels, text, watermarks, new objects or harsh cast shadows.")
+        }
+
+        val response = withTimeout(90_000L) {
+            textureGenModel.generateContent(
+                content {
+                    image(scaleBitmapForUpload(source))
+                    text(enhancementPrompt)
+                }
+            )
+        }
+        val enhanced = response.candidates.firstOrNull()
+            ?.content?.parts?.filterIsInstance<ImagePart>()
+            ?.firstOrNull()
+            ?.image
+            ?: throw IllegalStateException("Firebase AI did not return an enhanced texture.")
+
+        val scaled = if (enhanced.width == targetSide && enhanced.height == targetSide) {
+            enhanced.copy(Bitmap.Config.ARGB_8888, false)
+        } else {
+            Bitmap.createScaledBitmap(enhanced, targetSide, targetSide, true)
+        }
+        val rawPixels = IntArray(targetSide * targetSide)
+        scaled.getPixels(rawPixels, 0, targetSide, 0, 0, targetSide, targetSide)
+        val seamlessPixels = SeamlessTextureProcessor.applyToroidalSeamlessBlend(
+            pixels = rawPixels,
+            width = targetSide,
+            height = targetSide
+        )
+        val seamlessBitmap = Bitmap.createBitmap(
+            seamlessPixels,
+            targetSide,
+            targetSide,
+            Bitmap.Config.ARGB_8888
+        )
+        val pngOut = ByteArrayOutputStream()
+        seamlessBitmap.compress(Bitmap.CompressFormat.PNG, 92, pngOut)
+
+        return CustomTextureMap(
+            id = UUID.randomUUID().toString(),
+            prompt = texture.prompt,
+            width = targetSide,
+            height = targetSide,
+            argbPixels = seamlessPixels,
+            pngBytes = pngOut.toByteArray(),
+            tileScale = texture.tileScale
         )
     }
 

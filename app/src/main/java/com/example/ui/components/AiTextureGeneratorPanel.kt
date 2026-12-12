@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Texture
+import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -57,11 +58,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.mesh.TextureUpscaler
 import com.example.model.CompiledMesh
 import com.example.model.CustomTextureMap
 import com.example.ui.theme.StudioBorder
 import com.example.ui.theme.StudioSuccess
 import com.example.viewmodel.AiTextureUiState
+import com.example.viewmodel.TextureUpscaleMode
+import com.example.viewmodel.TextureUpscaleUiState
 import java.util.Locale
 
 @Composable
@@ -76,6 +80,10 @@ fun AiTextureGeneratorPanel(
     onTileScaleChange: (Int?, Float) -> Unit,
     onClearSectionTexture: (Int?) -> Unit,
     onDismissError: () -> Unit,
+    textureUpscaleState: TextureUpscaleUiState = TextureUpscaleUiState.Idle,
+    onUpscaleTexture: (CustomTextureMap, Int, Int?, TextureUpscaleMode) -> Unit =
+        { _, _, _, _ -> },
+    onDismissUpscaleState: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var promptText by rememberSaveable { mutableStateOf("") }
@@ -353,12 +361,16 @@ fun AiTextureGeneratorPanel(
                     generatedTextures.forEachIndexed { idx, tex ->
                         val isApplied = activeTexture?.id == tex.id
                         val imageBitmap = remember(tex.id) {
-                            Bitmap.createBitmap(
+                            val full = Bitmap.createBitmap(
                                 tex.argbPixels,
                                 tex.width,
                                 tex.height,
                                 Bitmap.Config.ARGB_8888
-                            ).asImageBitmap()
+                            )
+                            // Keep only a small preview bitmap in the swatch strip.
+                            val preview = Bitmap.createScaledBitmap(full, 96, 96, true)
+                            if (preview !== full) full.recycle()
+                            preview.asImageBitmap()
                         }
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -432,6 +444,165 @@ fun AiTextureGeneratorPanel(
                         valueRange = 1.0f..6.0f,
                         modifier = Modifier.testTag("slider_texture_tile_scale")
                     )
+                }
+
+                // Offline Texture Upscaler. Progress and success only belong to the
+                // texture they were made for, so switching swatches hides them.
+                val working = textureUpscaleState as? TextureUpscaleUiState.Working
+                val success = textureUpscaleState as? TextureUpscaleUiState.Success
+                val anyUpscaleRunning = working != null
+                var upscaleMode by rememberSaveable { mutableStateOf(TextureUpscaleMode.OFFLINE) }
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.testTag("texture_upscaler_section")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Texture Upscaler", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            text = "${activeTexture.width} × ${activeTexture.height} px",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Text(
+                        text = if (upscaleMode == TextureUpscaleMode.AI) {
+                            "Firebase AI redraws the tile with new fine detail. Needs a network connection."
+                        } else {
+                            "Enlarges this texture on the device. Tiles stay seamless."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = upscaleMode == TextureUpscaleMode.OFFLINE,
+                            onClick = { upscaleMode = TextureUpscaleMode.OFFLINE },
+                            label = { Text("Offline") },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("upscale_mode_offline")
+                        )
+                        FilterChip(
+                            selected = upscaleMode == TextureUpscaleMode.AI,
+                            onClick = { upscaleMode = TextureUpscaleMode.AI },
+                            label = { Text("AI detail") },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("upscale_mode_ai")
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(2, 4).forEach { factor ->
+                            val appliedFactor = TextureUpscaler.effectiveFactor(activeTexture, factor)
+                            val unchanged = upscaleMode == TextureUpscaleMode.OFFLINE && appliedFactor < 2
+                            val targetW = if (upscaleMode == TextureUpscaleMode.AI) {
+                                (maxOf(activeTexture.width, activeTexture.height) * factor)
+                                    .coerceAtMost(TextureUpscaler.MAX_DIMENSION)
+                            } else {
+                                activeTexture.width * appliedFactor
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    onUpscaleTexture(activeTexture, factor, selectedPartIndex, upscaleMode)
+                                },
+                                enabled = !anyUpscaleRunning && !isGenerating && !unchanged,
+                                border = BorderStroke(1.dp, StudioBorder),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("upscale_texture_${factor}x_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.ZoomIn,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (upscaleMode == TextureUpscaleMode.AI) "${factor}× AI"
+                                    else "${appliedFactor}× → ${targetW}px",
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+
+                    if (working?.textureId == activeTexture.id) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.testTag("texture_upscale_loading")
+                        ) {
+                            CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = if (working.mode == TextureUpscaleMode.AI) {
+                                    "Adding AI detail (${working.factor}×) for ${working.sectionLabel}..."
+                                } else {
+                                    "Upscaling ${working.factor}× for ${working.sectionLabel}..."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else if (
+                        success != null &&
+                        success.textureId == activeTexture.id &&
+                        success.targetPartIndex == selectedPartIndex
+                    ) {
+                        Surface(
+                            color = StudioSuccess.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, StudioSuccess.copy(alpha = 0.5f)),
+                            modifier = Modifier.testTag("texture_upscale_success")
+                        ) {
+                            Text(
+                                text = if (success.mode == TextureUpscaleMode.AI) {
+                                    "AI enhanced to ${success.width} × ${success.height} px " +
+                                        "and applied to ${success.sectionLabel}."
+                                } else {
+                                    "Upscaled ${success.factor}× to " +
+                                        "${success.width} × ${success.height} px " +
+                                        "and applied to ${success.sectionLabel}."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = StudioSuccess,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    } else if (textureUpscaleState is TextureUpscaleUiState.Error) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.testTag("texture_upscale_error")
+                        ) {
+                            Text(
+                                text = textureUpscaleState.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                onClick = onDismissUpscaleState,
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Dismiss upscale message"
+                                )
+                            }
+                        }
+                    }
                 }
 
                 OutlinedButton(

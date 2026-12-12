@@ -212,6 +212,8 @@ fun Interactive3DViewport(
     physicsActionType: PhysicsActionType = PhysicsActionType.NONE,
     onPhysicsTelemetry: (PhysicsTelemetry) -> Unit = {},
     onRenderStats: (ViewportRenderStats) -> Unit = {},
+    showEnvironment: Boolean = true,
+    extraYawDeg: Float = 0f,
     modifier: Modifier = Modifier
 ) {
     var autoYawOffset by remember { mutableFloatStateOf(0f) }
@@ -456,17 +458,23 @@ fun Interactive3DViewport(
         }
     }
 
-    val currentYaw = cameraState.yawDeg + if (isTurntableActive) autoYawOffset else 0f
+    val currentYaw = cameraState.yawDeg + extraYawDeg + if (isTurntableActive) autoYawOffset else 0f
 
     Box(
         modifier = modifier
-            .background(
-                Brush.radialGradient(
-                    colors = listOf(
-                        lighting.environmentPreset.bgTop,
-                        lighting.environmentPreset.bgBottom
+            .then(
+                if (showEnvironment) {
+                    Modifier.background(
+                        Brush.radialGradient(
+                            colors = listOf(
+                                lighting.environmentPreset.bgTop,
+                                lighting.environmentPreset.bgBottom
+                            )
+                        )
                     )
-                )
+                } else {
+                    Modifier
+                }
             )
             // Unified multi-touch gesture handler: 1-finger paint/orbit/pan + 2-finger simultaneous pinch-zoom & pan
             .pointerInput(mesh.vertexCount) {
@@ -612,15 +620,17 @@ fun Interactive3DViewport(
                 return Offset(cx + p.x * baseScale * f, cy - p.y * baseScale * f)
             }
 
-            val horizonY = (size.height * (0.50f + sin(pitchRad) * 0.34f)).coerceIn(size.height * 0.18f, size.height * 0.82f)
-            drawEnvironmentSkybox(
-                preset = lighting.environmentPreset,
-                horizonY = horizonY,
-                yawRad = yawRad,
-                lightAzimuthDeg = lighting.lightAzimuthDeg,
-                lightElevationDeg = lighting.lightElevationDeg,
-                envReflection = lighting.environmentReflection
-            )
+            if (showEnvironment) {
+                val horizonY = (size.height * (0.50f + sin(pitchRad) * 0.34f)).coerceIn(size.height * 0.18f, size.height * 0.82f)
+                drawEnvironmentSkybox(
+                    preset = lighting.environmentPreset,
+                    horizonY = horizonY,
+                    yawRad = yawRad,
+                    lightAzimuthDeg = lighting.lightAzimuthDeg,
+                    lightElevationDeg = lighting.lightElevationDeg,
+                    envReflection = lighting.environmentReflection
+                )
+            }
 
             val invRad = 1f / mesh.boundingRadius.coerceAtLeast(0.15f)
             val floorY = ((mesh.boundsMin.y - mesh.center.y) * invRad).coerceIn(-1.4f, 0f)

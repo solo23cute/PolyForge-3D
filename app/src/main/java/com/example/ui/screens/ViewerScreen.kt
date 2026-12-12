@@ -137,6 +137,8 @@ import com.example.ui.theme.StudioBorder
 import com.example.ui.theme.StudioSuccess
 import com.example.viewmodel.AiTextureUiState
 import com.example.viewmodel.ExportUiState
+import com.example.viewmodel.TextureUpscaleMode
+import com.example.viewmodel.TextureUpscaleUiState
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -173,6 +175,10 @@ fun ViewerScreen(
     onUpdateTextureTileScale: (Int?, Float) -> Unit = { _, _ -> },
     onClearSectionTexture: (Int?) -> Unit = {},
     onDismissAiTextureError: () -> Unit = {},
+    textureUpscaleState: TextureUpscaleUiState = TextureUpscaleUiState.Idle,
+    onUpscaleTexture: (com.example.model.CustomTextureMap, Int, Int?, TextureUpscaleMode) -> Unit =
+        { _, _, _, _ -> },
+    onDismissTextureUpscaleState: () -> Unit = {},
     lodVariants: List<LodVariant> = emptyList(),
     activeLodTier: LodTier = LodTier.LOD0,
     customLodRatio: Float? = null,
@@ -183,6 +189,7 @@ fun ViewerScreen(
     onSelectLodTier: (LodTier) -> Unit = {},
     onApplyCustomLodRatio: (Float) -> Unit = {},
     onExportLodPack: () -> Unit = {},
+    onOpenArViewer: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -772,6 +779,19 @@ fun ViewerScreen(
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Video Clip", maxLines = 1)
                     }
+
+                    OutlinedButton(
+                        onClick = onOpenArViewer,
+                        border = BorderStroke(1.dp, StudioBorder),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("viewer_open_ar_button")
+                    ) {
+                        Icon(Icons.Default.ViewInAr, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("AR View", maxLines = 1)
+                    }
                 }
             }
 
@@ -811,7 +831,10 @@ fun ViewerScreen(
                     onApplyTexture = onApplyCustomTexture,
                     onTileScaleChange = onUpdateTextureTileScale,
                     onClearSectionTexture = onClearSectionTexture,
-                    onDismissError = onDismissAiTextureError
+                    onDismissError = onDismissAiTextureError,
+                    textureUpscaleState = textureUpscaleState,
+                    onUpscaleTexture = onUpscaleTexture,
+                    onDismissUpscaleState = onDismissTextureUpscaleState
                 )
             }
 

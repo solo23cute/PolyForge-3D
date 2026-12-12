@@ -20,6 +20,7 @@ import com.example.export.ModelExporter
 import com.example.mesh.BlueprintJsonCodec
 import com.example.mesh.LodGeneratorEngine
 import com.example.mesh.MeshBuilder
+import com.example.mesh.TextureUpscaler
 import com.example.mesh.UvUnwrapEngine
 import com.example.model.CompiledMesh
 import com.example.model.CustomTextureMap
@@ -84,6 +85,30 @@ sealed interface AiTextureUiState {
     data class Generating(val prompt: String, val sectionLabel: String) : AiTextureUiState
     data class Success(val textureId: String, val sectionLabel: String) : AiTextureUiState
     data class Error(val message: String) : AiTextureUiState
+}
+
+/** Which engine enlarges the texture: the offline resampler or Firebase AI. */
+enum class TextureUpscaleMode { OFFLINE, AI }
+
+sealed interface TextureUpscaleUiState {
+    data object Idle : TextureUpscaleUiState
+    data class Working(
+        val textureId: String,
+        val factor: Int,
+        val sectionLabel: String,
+        val mode: TextureUpscaleMode
+    ) : TextureUpscaleUiState
+    data class Success(
+        val textureId: String,
+        val width: Int,
+        val height: Int,
+        val factor: Int,
+        val sectionLabel: String,
+        /** The section the user chose for this upscale; null means All Sections. */
+        val targetPartIndex: Int?,
+        val mode: TextureUpscaleMode
+    ) : TextureUpscaleUiState
+    data class Error(val message: String) : TextureUpscaleUiState
 }
 
 class StudioViewModel(
@@ -162,6 +187,9 @@ class StudioViewModel(
 
     private val _generatedTextures = MutableStateFlow<List<CustomTextureMap>>(emptyList())
     val generatedTextures: StateFlow<List<CustomTextureMap>> = _generatedTextures.asStateFlow()
+
+    private val _textureUpscaleState = MutableStateFlow<TextureUpscaleUiState>(TextureUpscaleUiState.Idle)
+    val textureUpscaleState: StateFlow<TextureUpscaleUiState> = _textureUpscaleState.asStateFlow()
 
     private var lodSourceMesh: CompiledMesh? = null
 
@@ -609,11 +637,7 @@ class StudioViewModel(
         viewModelScope.launch {
             _exportState.value = ExportUiState.Exporting
             try {
-                val variants = _lodVariants.value.ifEmpty {
-                    withContext(Dispatchers.Default) {
-                        LodGeneratorEngine.generateLodChain(source, _lodConfig.value)
-                    }.also { _lodVariants.value = it }
-                }
+                val variants = lodVariantsForExport()
                 val result = withContext(Dispatchers.IO) {
                     ModelExporter.saveLodChainToDownloads(appContext, variants, source.title)
                 }
@@ -621,6 +645,25 @@ class StudioViewModel(
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to export LOD pack", e)
                 _exportState.value = ExportUiState.Error(e.localizedMessage ?: "LOD export failed.")
+            }
+        }
+    }
+
+    /** LOD tiers that carry the current material edits (textures, colors) into the export. */
+    private suspend fun lodVariantsForExport(): List<LodVariant> {
+        val current = _currentMesh.value ?: return emptyList()
+        val source = lodSourceMesh ?: current
+        val base = _lodVariants.value.ifEmpty {
+            withContext(Dispatchers.Default) {
+                LodGeneratorEngine.generateLodChain(source, _lodConfig.value)
+            }.also { _lodVariants.value = it }
+        }
+        val materials = current.materials
+        return base.map { variant ->
+            if (variant.mesh.materials.size == materials.size) {
+                variant.copy(mesh = variant.mesh.copy(materials = materials))
+            } else {
+                variant
             }
         }
     }
@@ -693,6 +736,112 @@ class StudioViewModel(
         _currentMesh.value = mesh.copy(materials = updatedMaterials)
     }
 
+    fun upscaleTexture(
+        texture: CustomTextureMap,
+        factor: Int,
+        targetPartIndex: Int?,
+        mode: TextureUpscaleMode = TextureUpscaleMode.OFFLINE
+    ) {
+        if (_textureUpscaleState.value is TextureUpscaleUiState.Working) return
+        val mesh = _currentMesh.value ?: run {
+            _textureUpscaleState.value = TextureUpscaleUiState.Error("Load or generate a 3D model first.")
+            return
+        }
+        val sectionLabel = targetPartIndex?.let { idx -> mesh.groups.getOrNull(idx)?.name }
+            ?: "All Sections"
+
+        viewModelScope.launch {
+            _textureUpscaleState.value = TextureUpscaleUiState.Working(
+                texture.id,
+                factor,
+                sectionLabel,
+                mode
+            )
+            try {
+                val upscaled = when (mode) {
+                    TextureUpscaleMode.OFFLINE -> withContext(Dispatchers.Default) {
+                        TextureUpscaler.upscale(texture, factor)
+                    }
+                    TextureUpscaleMode.AI -> aiService.upscaleTextureWithAi(texture, factor)
+                }
+                if (mode == TextureUpscaleMode.OFFLINE &&
+                    upscaled.width == texture.width && upscaled.height == texture.height
+                ) {
+                    _textureUpscaleState.value = TextureUpscaleUiState.Error(
+                        "This texture is already at the maximum ${TextureUpscaler.MAX_DIMENSION}px size."
+                    )
+                    return@launch
+                }
+                val appliedFactor = if (texture.width > 0) {
+                    (upscaled.width / texture.width).coerceAtLeast(1)
+                } else {
+                    factor
+                }
+                val pngBytes = withContext(Dispatchers.IO) { encodePng(upscaled) }
+                val finished = upscaled.copy(pngBytes = pngBytes)
+                _generatedTextures.value = (listOf(finished) + _generatedTextures.value).take(12)
+                if (targetPartIndex != null) {
+                    applyCustomTextureToSection(finished, targetPartIndex)
+                } else {
+                    // "All Sections" replaces every section that uses this texture,
+                    // never the other sections' textures.
+                    val current = _currentMesh.value
+                    if (current != null) {
+                        val updated = current.materials.map { mat ->
+                            if (mat.customTexture?.id == texture.id) {
+                                mat.copy(customTexture = finished)
+                            } else {
+                                mat
+                            }
+                        }
+                        _currentMesh.value = current.copy(materials = updated)
+                    }
+                }
+                _textureUpscaleState.value = TextureUpscaleUiState.Success(
+                    textureId = finished.id,
+                    width = finished.width,
+                    height = finished.height,
+                    factor = appliedFactor,
+                    sectionLabel = sectionLabel,
+                    targetPartIndex = targetPartIndex,
+                    mode = mode
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Texture upscale failed", e)
+                _textureUpscaleState.value = TextureUpscaleUiState.Error(
+                    e.localizedMessage ?: "Texture upscale failed."
+                )
+            }
+        }
+    }
+
+    fun dismissTextureUpscaleState() {
+        if (_textureUpscaleState.value !is TextureUpscaleUiState.Working) {
+            _textureUpscaleState.value = TextureUpscaleUiState.Idle
+        }
+    }
+
+    private fun encodePng(texture: CustomTextureMap): ByteArray? {
+        if (texture.argbPixels.size != texture.width * texture.height) return null
+        return try {
+            val bitmap = Bitmap.createBitmap(
+                texture.argbPixels,
+                texture.width,
+                texture.height,
+                Bitmap.Config.ARGB_8888
+            )
+            val out = java.io.ByteArrayOutputStream()
+            bitmap.compress(Bitmap.CompressFormat.PNG, 92, out)
+            bitmap.recycle()
+            out.toByteArray()
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to encode upscaled texture PNG", e)
+            null
+        }
+    }
+
     fun updateSectionTextureTileScale(
         targetPartIndex: Int?,
         tileScale: Float
@@ -729,6 +878,12 @@ class StudioViewModel(
     }
 
     fun exportCurrentModelToDownloads(format: ExportFormat) {
+        // The LOD pack must come from the LOD tool's own state so that the ZIP
+        // matches the generated tiers and always starts from the full-detail LOD0.
+        if (format == ExportFormat.LOD_BUNDLE) {
+            exportLodPackToDownloads()
+            return
+        }
         val mesh = _currentMesh.value ?: run {
             _exportState.value = ExportUiState.Error("No 3D model loaded in viewport.")
             return
@@ -754,6 +909,24 @@ class StudioViewModel(
         viewModelScope.launch {
             _exportState.value = ExportUiState.Exporting
             try {
+                if (format == ExportFormat.LOD_BUNDLE) {
+                    val title = (lodSourceMesh ?: mesh).title
+                    val variants = lodVariantsForExport()
+                    val bytesWritten = withContext(Dispatchers.IO) {
+                        ModelExporter.writeLodPackToUri(appContext, uri, variants, title)
+                    }
+                    val cacheRes = withContext(Dispatchers.IO) {
+                        ModelExporter.saveLodChainToDownloads(appContext, variants, title)
+                    }
+                    _exportState.value = ExportUiState.Exported(
+                        cacheRes.copy(
+                            fileName = ModelExporter.buildFileName(title, format),
+                            displayLocation = "Saved to chosen document",
+                            byteSize = bytesWritten
+                        )
+                    )
+                    return@launch
+                }
                 val bytesWritten = withContext(Dispatchers.IO) {
                     ModelExporter.writeToUri(appContext, uri, mesh, format)
                 }

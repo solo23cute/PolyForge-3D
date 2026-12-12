@@ -1,0 +1,335 @@
+package com.example.ar
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.media.Image
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
+import android.view.Surface
+import com.example.model.CompiledMesh
+import com.google.ar.core.Anchor
+import com.google.ar.core.Camera
+import com.google.ar.core.Config
+import com.google.ar.core.Frame
+import com.google.ar.core.HitResult
+import com.google.ar.core.Plane
+import com.google.ar.core.Pose
+import com.google.ar.core.Session
+import com.google.ar.core.TrackingState
+import com.google.ar.core.exceptions.CameraNotAvailableException
+import com.google.ar.core.exceptions.DeadlineExceededException
+import com.google.ar.core.exceptions.SessionPausedException
+import com.google.ar.core.exceptions.UnavailableException
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.atan2
+
+enum class ArFloorState { SEARCHING, READY, PLACED, TRACKING_LOST, ERROR }
+
+data class ArFloorStatus(val state: ArFloorState, val message: String)
+
+/**
+ * Owns the ARCore session on a background thread. It finds horizontal floor
+ * planes, anchors the model where the user taps, and renders each frame into a
+ * reusable bitmap for the Compose overlay.
+ */
+class ArFloorController(
+    private val context: Context,
+    mesh: CompiledMesh,
+    private val onStatus: (ArFloorStatus) -> Unit,
+    private val onFrame: () -> Unit
+) {
+    private val renderer = ArFloorRenderer(mesh)
+    private val thread = HandlerThread("PolyForgeArFloor").apply { start() }
+    private val handler = Handler(thread.looper)
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val lock = Any()
+
+    private var frontBuffer: Bitmap? = null
+    private var backBuffer: Bitmap? = null
+    private var backCanvas: Canvas? = null
+
+    @Volatile private var viewportWidth = 0
+    @Volatile private var viewportHeight = 0
+    @Volatile private var displayRotation = Surface.ROTATION_0
+    @Volatile private var running = false
+    @Volatile private var modelScale = 0.45f
+    @Volatile private var rotateOffsetRad = 0f
+    @Volatile private var phoneYawRad = 0f
+    @Volatile private var recenterRequested = false
+    private var modelYawRad = 0f
+
+    private var session: Session? = null
+    private var anchor: Anchor? = null
+    private val pendingPlace = AtomicReference<FloatArray?>(null)
+
+    private var lastStatus: ArFloorStatus? = null
+
+    fun start() {
+        handler.post { openSession() }
+    }
+
+    fun stop() {
+        running = false
+        handler.post {
+            anchor?.detach()
+            anchor = null
+            session?.close()
+            session = null
+        }
+        thread.quitSafely()
+    }
+
+    fun setViewport(width: Int, height: Int, rotation: Int) {
+        if (width <= 0 || height <= 0) return
+        if (viewportWidth == width && viewportHeight == height && displayRotation == rotation) return
+        viewportWidth = width
+        viewportHeight = height
+        displayRotation = rotation
+        handler.post {
+            session?.setDisplayGeometry(rotation, width, height)
+        }
+    }
+
+    /** Taps in view pixels. The next frame tests that point against floor planes. */
+    fun placeAt(x: Float, y: Float) {
+        pendingPlace.set(floatArrayOf(x, y))
+    }
+
+    fun placeAtCenter() {
+        val w = viewportWidth.toFloat()
+        val h = viewportHeight.toFloat()
+        if (w > 0f && h > 0f) pendingPlace.set(floatArrayOf(w * 0.5f, h * 0.5f))
+    }
+
+    fun clearPlacement() {
+        handler.post {
+            anchor?.detach()
+            anchor = null
+            rotateOffsetRad = 0f
+            setStatus(ArFloorState.SEARCHING, "Move the phone slowly to find the floor.")
+        }
+    }
+
+    fun setModelScale(meters: Float) {
+        modelScale = meters.coerceIn(0.10f, 2.50f)
+    }
+
+    fun rotateModel(degrees: Float) {
+        rotateOffsetRad += Math.toRadians(degrees.toDouble()).toFloat()
+    }
+
+    /** Phone-motion turning, in degrees relative to the recenter point. */
+    fun setPhoneYaw(degrees: Float) {
+        phoneYawRad = Math.toRadians(degrees.toDouble()).toFloat()
+    }
+
+    /** Turns the model to face the camera again and clears the motion turn. */
+    fun recenterRotation() {
+        recenterRequested = true
+    }
+
+    /** Draws the newest finished frame while locking out the render thread. */
+    fun drawLatest(draw: (Bitmap) -> Unit) {
+        synchronized(lock) {
+            frontBuffer?.let(draw)
+        }
+    }
+
+    private fun openSession() {
+        if (running) return
+        try {
+            val created = Session(context)
+            val config = Config(created).apply {
+                planeFindingMode = Config.PlaneFindingMode.HORIZONTAL
+                updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE
+                lightEstimationMode = Config.LightEstimationMode.DISABLED
+                depthMode = Config.DepthMode.DISABLED
+                focusMode = Config.FocusMode.AUTO
+            }
+            created.configure(config)
+            if (viewportWidth > 0 && viewportHeight > 0) {
+                created.setDisplayGeometry(displayRotation, viewportWidth, viewportHeight)
+            }
+            created.resume()
+            session = created
+            running = true
+            setStatus(ArFloorState.SEARCHING, "Move the phone slowly to find the floor.")
+            handler.post(renderLoop)
+        } catch (e: Exception) {
+            setStatus(ArFloorState.ERROR, messageFor(e))
+        }
+    }
+
+    private val renderLoop = Runnable {
+        val activeSession = session
+        if (activeSession == null) return@Runnable
+        while (running) {
+            try {
+                val frame = activeSession.update()
+                renderFrame(frame)
+            } catch (_: SessionPausedException) {
+                break
+            } catch (_: DeadlineExceededException) {
+                // A slow frame is not fatal; the next update continues.
+            } catch (e: CameraNotAvailableException) {
+                setStatus(ArFloorState.ERROR, messageFor(e))
+                break
+            } catch (e: Exception) {
+                setStatus(ArFloorState.ERROR, e.localizedMessage ?: "AR session failed.")
+                break
+            }
+        }
+    }
+
+    private fun renderFrame(frame: Frame) {
+        val camera = frame.camera
+        val tracking = camera.trackingState == TrackingState.TRACKING
+        val view = FloatArray(16)
+        val projection = FloatArray(16)
+        camera.getViewMatrix(view, 0)
+        camera.getProjectionMatrix(projection, 0, 0.05f, 40f)
+
+        val image: Image? = try {
+            frame.acquireCameraImage()
+        } catch (_: Exception) {
+            null
+        }
+        val canvas = ensureBuffers()
+        if (canvas == null) {
+            image?.close()
+            return
+        }
+        renderer.drawCamera(canvas, image, displayRotation, viewportWidth, viewportHeight)
+        image?.close()
+
+        val request = pendingPlace.getAndSet(null)
+        if (request != null) {
+            if (!tracking) {
+                setStatus(ArFloorState.SEARCHING, "Tracking is not ready. Move the phone slowly.")
+            } else {
+                val hit = findFloorHit(frame, request[0], request[1])
+                if (hit != null) {
+                    anchor?.detach()
+                    anchor = hit.createAnchor()
+                    modelYawRad = yawTowardCamera(camera, hit.hitPose)
+                    rotateOffsetRad = 0f
+                    phoneYawRad = 0f
+                    setStatus(ArFloorState.PLACED, "Placed on the floor. Walk around to check it stays in place.")
+                } else {
+                    setStatus(ArFloorState.READY, "No floor there. Tap a clear spot on the floor.")
+                }
+            }
+        }
+
+        var reticle: FloatArray? = null
+        if (anchor == null) {
+            if (!tracking) {
+                setStatus(ArFloorState.SEARCHING, "Move the phone slowly to find the floor.")
+            } else {
+                val centerHit = findFloorHit(frame, viewportWidth * 0.5f, viewportHeight * 0.5f)
+                if (centerHit != null) {
+                    reticle = FloatArray(16).also { centerHit.hitPose.toMatrix(it, 0) }
+                    setStatus(ArFloorState.READY, "Floor found. Tap the floor to place the model.")
+                } else {
+                    setStatus(ArFloorState.SEARCHING, "Move the phone slowly to find the floor.")
+                }
+            }
+        }
+
+        val anchorMatrix = anchor?.let { placed ->
+            if (placed.trackingState == TrackingState.STOPPED) {
+                setStatus(ArFloorState.TRACKING_LOST, "Tracking lost. Move the phone slowly.")
+            }
+            if (recenterRequested && placed.trackingState == TrackingState.TRACKING) {
+                modelYawRad = yawTowardCamera(camera, placed.pose)
+                rotateOffsetRad = 0f
+                phoneYawRad = 0f
+                recenterRequested = false
+            }
+            FloatArray(16).also { placed.pose.toMatrix(it, 0) }
+        }
+
+        renderer.drawScene(
+            canvas = canvas,
+            viewMatrix = view,
+            projectionMatrix = projection,
+            anchorMatrix = anchorMatrix,
+            reticleMatrix = reticle,
+            width = viewportWidth,
+            height = viewportHeight,
+            modelScale = modelScale,
+            modelYawRad = modelYawRad + rotateOffsetRad + phoneYawRad
+        )
+        publish()
+    }
+
+    private fun findFloorHit(frame: Frame, x: Float, y: Float): HitResult? {
+        val hits = try {
+            frame.hitTest(x, y)
+        } catch (_: Exception) {
+            return null
+        }
+        return hits.firstOrNull { hit ->
+            val trackable = hit.trackable
+            trackable is Plane &&
+                trackable.type == Plane.Type.HORIZONTAL_UPWARD_FACING &&
+                trackable.trackingState == TrackingState.TRACKING
+        }
+    }
+
+    private fun yawTowardCamera(camera: Camera, floorPose: Pose): Float {
+        val cameraPosition = camera.pose.translation
+        val floorPosition = floorPose.translation
+        return atan2(
+            cameraPosition[0] - floorPosition[0],
+            cameraPosition[2] - floorPosition[2]
+        )
+    }
+
+    private fun ensureBuffers(): Canvas? {
+        val width = viewportWidth
+        val height = viewportHeight
+        if (width <= 0 || height <= 0) return null
+        val current = frontBuffer
+        if (current != null && current.width == width && current.height == height) {
+            return backCanvas
+        }
+        return try {
+            synchronized(lock) {
+                frontBuffer = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                backBuffer = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                backCanvas = Canvas(backBuffer!!)
+            }
+            backCanvas
+        } catch (_: OutOfMemoryError) {
+            setStatus(ArFloorState.ERROR, "Not enough memory for the AR preview.")
+            null
+        }
+    }
+
+    private fun publish() {
+        synchronized(lock) {
+            val previousFront = frontBuffer
+            frontBuffer = backBuffer
+            backBuffer = previousFront
+            backCanvas?.setBitmap(backBuffer)
+        }
+        mainHandler.post { onFrame() }
+    }
+
+    private fun setStatus(state: ArFloorState, message: String) {
+        val status = ArFloorStatus(state, message)
+        if (lastStatus == status) return
+        lastStatus = status
+        mainHandler.post { onStatus(status) }
+    }
+
+    private fun messageFor(error: Exception): String = when (error) {
+        is CameraNotAvailableException -> "The camera is busy. Close other camera apps and try again."
+        is SecurityException -> "Camera access is required for AR."
+        is UnavailableException -> "Floor detection is not available on this device."
+        else -> error.localizedMessage ?: "AR session failed."
+    }
+}

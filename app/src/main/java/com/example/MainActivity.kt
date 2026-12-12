@@ -59,6 +59,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.ai.configureAppCheck
 import com.example.data.FirestoreModelRepository
+import com.example.ui.screens.ArViewerScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.ForgeScreen
 import com.example.ui.screens.LibraryScreen
@@ -77,6 +78,7 @@ import com.google.firebase.firestore.FirebaseFirestore
 
 private const val ROUTE_FORGE = "forge"
 private const val ROUTE_VIEWER = "viewer"
+private const val ROUTE_AR = "ar"
 private const val ROUTE_CLIPS = "clips"
 private const val ROUTE_VOICE = "voice"
 private const val ROUTE_LIBRARY = "library"
@@ -177,6 +179,7 @@ fun PolyForgeStudioApp(
     val exportState by studioViewModel.exportState.collectAsStateWithLifecycle()
     val aiTextureState by studioViewModel.aiTextureState.collectAsStateWithLifecycle()
     val generatedTextures by studioViewModel.generatedTextures.collectAsStateWithLifecycle()
+    val textureUpscaleState by studioViewModel.textureUpscaleState.collectAsStateWithLifecycle()
     val lodVariants by studioViewModel.lodVariants.collectAsStateWithLifecycle()
     val activeLodTier by studioViewModel.activeLodTier.collectAsStateWithLifecycle()
     val customLodRatio by studioViewModel.customLodRatio.collectAsStateWithLifecycle()
@@ -358,6 +361,13 @@ fun PolyForgeStudioApp(
                             onDismissAiTextureError = {
                                 studioViewModel.dismissAiTextureError()
                             },
+                            textureUpscaleState = textureUpscaleState,
+                            onUpscaleTexture = { texture, factor, partIdx, mode ->
+                                studioViewModel.upscaleTexture(texture, factor, partIdx, mode)
+                            },
+                            onDismissTextureUpscaleState = {
+                                studioViewModel.dismissTextureUpscaleState()
+                            },
                             lodVariants = lodVariants,
                             activeLodTier = activeLodTier,
                             customLodRatio = customLodRatio,
@@ -367,7 +377,16 @@ fun PolyForgeStudioApp(
                             onGenerateLodChain = { studioViewModel.generateLodChain(it) },
                             onSelectLodTier = { studioViewModel.selectLodTier(it) },
                             onApplyCustomLodRatio = { studioViewModel.applyCustomLodRatio(it) },
-                            onExportLodPack = { studioViewModel.exportLodPackToDownloads() }
+                            onExportLodPack = { studioViewModel.exportLodPackToDownloads() },
+                            onOpenArViewer = { navigateTo(ROUTE_AR) }
+                        )
+                    }
+
+                    composable(ROUTE_AR) {
+                        ArViewerScreen(
+                            mesh = currentMesh,
+                            onBack = { navController.popBackStack() },
+                            onGoToForge = { navigateTo(ROUTE_FORGE) }
                         )
                     }
 

@@ -191,6 +191,20 @@ object ModelExporter {
         return bytes.size
     }
 
+    fun writeLodPackToUri(
+        context: Context,
+        uri: Uri,
+        variants: List<LodVariant>,
+        modelTitle: String
+    ): Int {
+        val slug = buildSlug(modelTitle)
+        val bytes = buildLodPackZip(variants, modelTitle, slug)
+        context.contentResolver.openOutputStream(uri)?.use { out: OutputStream ->
+            out.write(bytes)
+        } ?: throw IllegalStateException("Unable to open selected output file")
+        return bytes.size
+    }
+
     fun createShareIntent(context: Context, result: ExportResult): Intent {
         return Intent(Intent.ACTION_SEND).apply {
             type = result.format.mimeType
