@@ -1,0 +1,130 @@
+{
+  "entities": {
+    "ModelPart": {
+      "title": "ModelPart",
+      "description": "A single 3D primitive part with transform, shader, procedural texture, and PBR material properties.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Part identifier label (1-80 characters)."
+        },
+        "shape": {
+          "type": "string",
+          "description": "Primitive geometry type.",
+          "enum": ["box", "sphere", "cylinder", "cone", "torus", "capsule", "prism", "pyramid", "icosahedron"]
+        },
+        "px": { "type": "number", "description": "Local X position." },
+        "py": { "type": "number", "description": "Local Y position." },
+        "pz": { "type": "number", "description": "Local Z position." },
+        "rx": { "type": "number", "description": "Euler X rotation in degrees." },
+        "ry": { "type": "number", "description": "Euler Y rotation in degrees." },
+        "rz": { "type": "number", "description": "Euler Z rotation in degrees." },
+        "sx": { "type": "number", "description": "X scale factor." },
+        "sy": { "type": "number", "description": "Y scale factor." },
+        "sz": { "type": "number", "description": "Z scale factor." },
+        "colorHex": { "type": "string", "description": "Hex RGB color string (e.g. #22D3EE)." },
+        "metallic": { "type": "number", "description": "Metallic factor between 0.0 and 1.0." },
+        "roughness": { "type": "number", "description": "Roughness factor between 0.05 and 1.0." },
+        "emissive": { "type": "boolean", "description": "Whether the surface emits glow." },
+        "shaderStyle": {
+          "type": "string",
+          "enum": ["PBR_STANDARD", "TOON_CEL", "HOLOGRAM", "MATCAP_CLAY", "CHROME_MIRROR"]
+        },
+        "texturePattern": {
+          "type": "string",
+          "enum": ["SMOOTH", "BRUSHED_METAL", "CARBON_GRID", "STONE_NOISE", "CIRCUIT_TECH", "WOOD_GRAIN"]
+        }
+      },
+      "required": [
+        "name", "shape", "px", "py", "pz", "rx", "ry", "rz", "sx", "sy", "sz",
+        "colorHex", "metallic", "roughness", "emissive", "shaderStyle", "texturePattern"
+      ]
+    },
+    "ModelProject": {
+      "title": "ModelProject",
+      "description": "User-owned generated 3D model project synced across devices.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "title": {
+          "type": "string",
+          "description": "Display title of the 3D model (1-120 characters)."
+        },
+        "description": {
+          "type": "string",
+          "description": "Model description (0-600 characters)."
+        },
+        "prompt": {
+          "type": "string",
+          "description": "Prompt used to synthesize the 3D model (1-1000 characters)."
+        },
+        "category": {
+          "type": "string",
+          "description": "Model category label (1-40 characters)."
+        },
+        "detailLevel": {
+          "type": "string",
+          "description": "Mesh segmentation detail level.",
+          "enum": ["LOW_POLY", "STYLIZED", "HIGH_DETAIL"]
+        },
+        "primaryColorHex": {
+          "type": "string",
+          "description": "Primary hex color swatch (#RRGGBB)."
+        },
+        "vertexCount": {
+          "type": "integer",
+          "description": "Total compiled mesh vertices."
+        },
+        "triangleCount": {
+          "type": "integer",
+          "description": "Total compiled mesh triangles."
+        },
+        "partCount": {
+          "type": "integer",
+          "description": "Number of primitive parts in the model."
+        },
+        "parts": {
+          "type": "array",
+          "description": "Bounded list of native part maps (1-40 entries) comprising the 3D blueprint."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp; clients must submit FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp; clients must submit FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "title",
+        "description",
+        "prompt",
+        "category",
+        "detailLevel",
+        "primaryColorHex",
+        "vertexCount",
+        "triangleCount",
+        "partCount",
+        "parts",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/models/{modelId}": {
+      "schema": {
+        "$ref": "#/entities/ModelProject"
+      },
+      "description": "Per-user 3D model projects synced across devices under /users/{userId}/models/{modelId}."
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "PolyForge 3D",
+  "description": "AI-powered 3D model generator from text prompts or reference images with interactive 3D preview and OBJ/GLB export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

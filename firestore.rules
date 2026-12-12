@@ -1,0 +1,80 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Hardened global helpers
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidModelProject(data, expectedUserId) {
+      return data.userId is string &&
+             data.userId == expectedUserId &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             data.description is string && data.description.size() <= 600 &&
+             data.prompt is string && data.prompt.size() >= 1 && data.prompt.size() <= 1000 &&
+             data.category is string && data.category.size() >= 1 && data.category.size() <= 40 &&
+             data.detailLevel in ['LOW_POLY', 'STYLIZED', 'HIGH_DETAIL'] &&
+             data.primaryColorHex is string && data.primaryColorHex.size() >= 4 && data.primaryColorHex.size() <= 12 &&
+             data.vertexCount is int && data.vertexCount >= 0 && data.vertexCount <= 500000 &&
+             data.triangleCount is int && data.triangleCount >= 0 && data.triangleCount <= 500000 &&
+             data.partCount is int && data.partCount >= 1 && data.partCount <= 40 &&
+             data.parts is list && data.parts.size() >= 1 && data.parts.size() <= 40 &&
+             data.parts[0] is map &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /users/{userId}/models/{modelId} {
+      allow get: if isOwner(userId) && isValidId(modelId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(modelId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'title', 'description', 'prompt', 'category',
+                         'detailLevel', 'primaryColorHex', 'vertexCount',
+                         'triangleCount', 'partCount', 'parts', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'title', 'description', 'prompt', 'category',
+                         'detailLevel', 'primaryColorHex', 'vertexCount',
+                         'triangleCount', 'partCount', 'parts', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidModelProject(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(modelId) &&
+                       isValidModelProject(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         incoming().diff(existing()).affectedKeys().hasOnly(['parts', 'primaryColorHex', 'updatedAt']) ||
+                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'updatedAt'])
+                       );
+
+      allow delete: if isOwner(userId) && isValidId(modelId);
+    }
+  }
+}
