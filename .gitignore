@@ -18,3 +18,11 @@ local.properties
 debug.keystore
 .android-preview/
 *-debug.log
+
+# Local build output and signing key
+/artifacts/
+/my-upload-key.jks
+*.jks
+*.keystore
+keystore.properties
+*.aab
