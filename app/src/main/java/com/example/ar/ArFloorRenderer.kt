@@ -8,14 +8,22 @@ import android.graphics.LightingColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.Rect
 import android.graphics.Shader
 import android.media.Image
 import android.util.Log
 import android.view.Surface
 import com.example.model.CompiledMesh
 import com.example.model.Vec3
+import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -68,8 +76,37 @@ class ArFloorRenderer(private val mesh: CompiledMesh) {
 
     private val tmpA = FloatArray(16)
     private val tmpB = FloatArray(16)
+    private val tmpPlane = FloatArray(16)
     private val mvp = FloatArray(16)
     private var texturesLoaded = false
+
+    private val screenInvW = FloatArray(mesh.vertices.size)
+    private val planePath = Path()
+    private val polyPath = Path()
+    private val planeFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = 0x3322D3EE
+    }
+    private val planeLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 3f
+        color = 0x9922D3EE.toInt()
+    }
+
+    // Depth occlusion: a low resolution depth pass, a mask, and a model layer.
+    private var maskBitmap: Bitmap? = null
+    private var maskPixels = IntArray(0)
+    private var modelInvW = FloatArray(0)
+    private var modelLayer: Bitmap? = null
+    private var modelCanvas: Canvas? = null
+    private val maskPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+        xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+    }
+    private val layerPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private var lastRotation = 0
+    private var lastCover = 1f
+    private var lastCameraWidth = 1
+    private var lastCameraHeight = 1
 
     init {
         val height = (mesh.boundsMax.y - mesh.boundsMin.y).coerceAtLeast(1e-3f)
@@ -146,6 +183,10 @@ class ArFloorRenderer(private val mesh: CompiledMesh) {
         val rotatedWidth = if (rotation % 180 == 0) imageWidth else imageHeight
         val rotatedHeight = if (rotation % 180 == 0) imageHeight else imageWidth
         val cover = max(width.toFloat() / rotatedWidth, height.toFloat() / rotatedHeight)
+        lastRotation = rotation
+        lastCover = cover
+        lastCameraWidth = imageWidth
+        lastCameraHeight = imageHeight
 
         canvas.save()
         canvas.translate(width * 0.5f, height * 0.5f)
@@ -165,7 +206,9 @@ class ArFloorRenderer(private val mesh: CompiledMesh) {
         width: Int,
         height: Int,
         modelScale: Float,
-        modelYawRad: Float
+        modelYawRad: Float,
+        planePolygons: List<FloatArray>,
+        depthImage: Image?
     ) {
         if (width <= 0 || height <= 0) return
         val modelMatrix = ArProjection.multiply(
@@ -174,13 +217,21 @@ class ArFloorRenderer(private val mesh: CompiledMesh) {
             tmpA
         )
 
+        // Detected floor planes show before and after placement.
+        drawPlanes(canvas, viewMatrix, projectionMatrix, planePolygons, width, height)
+
         if (anchorMatrix != null) {
             val viewModel = ArProjection.multiply(viewMatrix, anchorMatrix, tmpB)
             // Draw the floor grid and shadow before the model.
             drawFloor(canvas, viewModel, projectionMatrix, modelScale, width, height)
             ArProjection.multiply(projectionMatrix, viewModel, mvp)
             ArProjection.multiply(mvp, modelMatrix, mvp)
-            drawModel(canvas, modelYawRad, width, height)
+            projectModel(width, height)
+            if (depthImage != null && buildOcclusionMask(depthImage, width, height)) {
+                drawModelOccluded(canvas, modelYawRad, width, height)
+            } else {
+                drawModelGeometry(canvas, modelYawRad)
+            }
         }
 
         if (reticleMatrix != null && anchorMatrix == null) {
@@ -233,7 +284,7 @@ class ArFloorRenderer(private val mesh: CompiledMesh) {
         return ringPath
     }
 
-    private fun drawModel(canvas: Canvas, yawRad: Float, width: Int, height: Int) {
+    private fun projectModel(width: Int, height: Int) {
         val count = mesh.vertices.size
         for (i in 0 until count) {
             ArProjection.projectInto(
@@ -245,10 +296,12 @@ class ArFloorRenderer(private val mesh: CompiledMesh) {
                 height.toFloat(),
                 projected
             )
-            visible[i] = projected[3] > 0f
+            val w = projected[3]
+            visible[i] = w > 0f
             screenX[i] = projected[0]
             screenY[i] = projected[1]
             screenZ[i] = projected[2]
+            screenInvW[i] = if (w > 0.0001f) 1f / w else 0f
         }
 
         for (list in buckets) list.clear()
@@ -260,7 +313,9 @@ class ArFloorRenderer(private val mesh: CompiledMesh) {
                 .coerceIn(0, BUCKET_COUNT - 1)
             buckets[bucket].add(index)
         }
+    }
 
+    private fun drawModelGeometry(canvas: Canvas, yawRad: Float) {
         for (bucket in BUCKET_COUNT - 1 downTo 0) {
             val faces = buckets[bucket]
             for (i in faces.indices) {
@@ -337,6 +392,195 @@ class ArFloorRenderer(private val mesh: CompiledMesh) {
         path.lineTo(x2, y2)
         path.close()
         canvas.drawPath(path, fillPaint)
+    }
+
+    private fun drawPlanes(
+        canvas: Canvas,
+        viewMatrix: FloatArray,
+        projectionMatrix: FloatArray,
+        polygons: List<FloatArray>,
+        width: Int,
+        height: Int
+    ) {
+        if (polygons.isEmpty()) return
+        ArProjection.multiply(projectionMatrix, viewMatrix, tmpPlane)
+        planePath.reset()
+        for (polygon in polygons) {
+            val count = polygon.size / 3
+            if (count < 3) continue
+            polyPath.reset()
+            var complete = true
+            for (i in 0 until count) {
+                ArProjection.projectInto(
+                    tmpPlane,
+                    polygon[i * 3],
+                    polygon[i * 3 + 1],
+                    polygon[i * 3 + 2],
+                    width.toFloat(),
+                    height.toFloat(),
+                    projected
+                )
+                if (projected[3] <= 0f) {
+                    complete = false
+                    break
+                }
+                if (i == 0) polyPath.moveTo(projected[0], projected[1])
+                else polyPath.lineTo(projected[0], projected[1])
+            }
+            if (complete) {
+                polyPath.close()
+                planePath.addPath(polyPath)
+            }
+        }
+        canvas.drawPath(planePath, planeFillPaint)
+        canvas.drawPath(planePath, planeLinePaint)
+    }
+
+    private fun drawModelOccluded(canvas: Canvas, yawRad: Float, width: Int, height: Int) {
+        val layerWidth = max(1, width / 2)
+        val layerHeight = max(1, height / 2)
+        val layer = ensureModelLayer(layerWidth, layerHeight)
+        val layerCanvas = modelCanvas
+        val mask = maskBitmap
+        if (layer == null || layerCanvas == null || mask == null) {
+            drawModelGeometry(canvas, yawRad)
+            return
+        }
+        layerCanvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+        layerCanvas.save()
+        layerCanvas.scale(layerWidth.toFloat() / width, layerHeight.toFloat() / height)
+        drawModelGeometry(layerCanvas, yawRad)
+        layerCanvas.restore()
+        layerCanvas.drawBitmap(mask, null, Rect(0, 0, layerWidth, layerHeight), maskPaint)
+        canvas.drawBitmap(layer, null, Rect(0, 0, width, height), layerPaint)
+    }
+
+    private fun ensureModelLayer(width: Int, height: Int): Bitmap? {
+        val current = modelLayer
+        if (current != null && current.width == width && current.height == height) return current
+        return try {
+            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            modelLayer = bitmap
+            modelCanvas = Canvas(bitmap)
+            bitmap
+        } catch (_: OutOfMemoryError) {
+            null
+        }
+    }
+
+    /** Builds the mask: clear where real geometry is in front of the model. */
+    private fun buildOcclusionMask(depth: Image, width: Int, height: Int): Boolean {
+        if (depth.planes.isEmpty()) return false
+        val maskWidth = MASK_WIDTH
+        val maskHeight = (maskWidth.toFloat() * height / width).roundToInt().coerceIn(16, 512)
+        if (!ensureMask(maskWidth, maskHeight)) return false
+        rasterizeDepth(maskWidth, maskHeight, width, height)
+
+        val plane = depth.planes[0]
+        val buffer = plane.buffer
+        val depthWidth = depth.width
+        val depthHeight = depth.height
+        val rowStride = plane.rowStride
+        val pixelStride = plane.pixelStride.coerceAtLeast(1)
+        val radians = Math.toRadians(lastRotation.toDouble())
+        val cosR = cos(radians).toFloat()
+        val sinR = sin(radians).toFloat()
+        val cover = lastCover.coerceAtLeast(0.0001f)
+        val camWidth = lastCameraWidth.toFloat().coerceAtLeast(1f)
+        val camHeight = lastCameraHeight.toFloat().coerceAtLeast(1f)
+        val centerX = width * 0.5f
+        val centerY = height * 0.5f
+        val stepX = width.toFloat() / maskWidth
+        val stepY = height.toFloat() / maskHeight
+
+        for (my in 0 until maskHeight) {
+            val dy = (my + 0.5f) * stepY - centerY
+            for (mx in 0 until maskWidth) {
+                val index = my * maskWidth + mx
+                val invW = modelInvW[index]
+                if (invW <= 0f) {
+                    maskPixels[index] = 0
+                    continue
+                }
+                val modelDepth = 1f / invW
+                val dx = (mx + 0.5f) * stepX - centerX
+                val camX = camWidth * 0.5f + (dx * cosR + dy * sinR) / cover
+                val camY = camHeight * 0.5f + (-dx * sinR + dy * cosR) / cover
+                val px = (camX / camWidth * depthWidth).toInt().coerceIn(0, depthWidth - 1)
+                val py = (camY / camHeight * depthHeight).toInt().coerceIn(0, depthHeight - 1)
+                val byteIndex = py * rowStride + px * pixelStride
+                if (byteIndex + 1 >= buffer.limit()) {
+                    maskPixels[index] = 0xFFFFFFFF.toInt()
+                    continue
+                }
+                val lo = buffer.get(byteIndex).toInt() and 0xFF
+                val hi = buffer.get(byteIndex + 1).toInt() and 0xFF
+                val millimetres = lo or (hi shl 8)
+                maskPixels[index] = if (
+                    millimetres > 0 &&
+                    millimetres * 0.001f + OCCLUSION_BIAS < modelDepth
+                ) 0 else 0xFFFFFFFF.toInt()
+            }
+        }
+        maskBitmap?.setPixels(maskPixels, 0, maskWidth, 0, 0, maskWidth, maskHeight)
+        return true
+    }
+
+    private fun ensureMask(width: Int, height: Int): Boolean {
+        val current = maskBitmap
+        if (current != null && current.width == width && current.height == height) return true
+        return try {
+            maskBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            maskPixels = IntArray(width * height)
+            modelInvW = FloatArray(width * height)
+            true
+        } catch (_: OutOfMemoryError) {
+            false
+        }
+    }
+
+    /** Fills a low resolution buffer with the nearest model depth per pixel. */
+    private fun rasterizeDepth(maskWidth: Int, maskHeight: Int, width: Int, height: Int) {
+        java.util.Arrays.fill(modelInvW, 0f)
+        val scaleX = maskWidth.toFloat() / width
+        val scaleY = maskHeight.toFloat() / height
+        for (index in mesh.triangles.indices) {
+            val tri = mesh.triangles[index]
+            val i0 = tri.i0
+            val i1 = tri.i1
+            val i2 = tri.i2
+            if (!visible[i0] || !visible[i1] || !visible[i2]) continue
+            val x0 = screenX[i0] * scaleX
+            val y0 = screenY[i0] * scaleY
+            val x1 = screenX[i1] * scaleX
+            val y1 = screenY[i1] * scaleY
+            val x2 = screenX[i2] * scaleX
+            val y2 = screenY[i2] * scaleY
+            val area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)
+            if (abs(area) < 1e-4f) continue
+            val invArea = 1f / area
+            val minX = max(0, floor(min(x0, min(x1, x2))).toInt())
+            val maxX = min(maskWidth - 1, ceil(max(x0, max(x1, x2))).toInt())
+            val minY = max(0, floor(min(y0, min(y1, y2))).toInt())
+            val maxY = min(maskHeight - 1, ceil(max(y0, max(y1, y2))).toInt())
+            if (minX > maxX || minY > maxY) continue
+            val iw0 = screenInvW[i0]
+            val iw1 = screenInvW[i1]
+            val iw2 = screenInvW[i2]
+            for (py in minY..maxY) {
+                val fy = py + 0.5f
+                for (px in minX..maxX) {
+                    val fx = px + 0.5f
+                    val w0 = ((x1 - fx) * (y2 - fy) - (x2 - fx) * (y1 - fy)) * invArea
+                    val w1 = ((x2 - fx) * (y0 - fy) - (x0 - fx) * (y2 - fy)) * invArea
+                    val w2 = 1f - w0 - w1
+                    if (w0 < -0.0001f || w1 < -0.0001f || w2 < -0.0001f) continue
+                    val value = w0 * iw0 + w1 * iw1 + w2 * iw2
+                    val bufferIndex = py * maskWidth + px
+                    if (value > modelInvW[bufferIndex]) modelInvW[bufferIndex] = value
+                }
+            }
+        }
     }
 
     private fun faceShade(i0: Int, i1: Int, i2: Int, yawRad: Float): Float {
@@ -419,5 +663,7 @@ class ArFloorRenderer(private val mesh: CompiledMesh) {
         const val MAX_TEXTURES = 8
         const val MAX_TEXTURE_SIDE = 2048
         const val MAX_TEXTURE_PIXELS = 9_000_000
+        const val MASK_WIDTH = 160
+        const val OCCLUSION_BIAS = 0.05f
     }
 }

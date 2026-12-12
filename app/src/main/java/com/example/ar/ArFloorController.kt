@@ -26,7 +26,7 @@ import com.google.ar.core.exceptions.UnavailableException
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.atan2
 
-enum class ArFloorState { SEARCHING, READY, PLACED, TRACKING_LOST, ERROR }
+enum class ArFloorState { SEARCHING, READY, PLACED, TRACKING_LOST, PLACEMENT_LOST, ERROR }
 
 data class ArFloorStatus(val state: ArFloorState, val message: String)
 
@@ -167,7 +167,7 @@ class ArFloorController(
             lastAnchorRecreateMs = 0L
             anchorRebuildAttempts = 0
             rotateOffsetRad = 0f
-            setStatus(ArFloorState.SEARCHING, "Move the phone slowly to find the floor.")
+            setStatus(ArFloorState.SEARCHING, MSG_FIND_FLOOR)
         }
     }
 
@@ -196,15 +196,26 @@ class ArFloorController(
         }
     }
 
+    /** A copy of the newest frame, for screenshots. */
+    fun snapshot(): Bitmap? {
+        synchronized(lock) {
+            return runCatching { frontBuffer?.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
+        }
+    }
+
     private fun openSession() {
         if (session != null) return
         try {
             val created = Session(context)
+            val depthSupported = runCatching {
+                created.isDepthModeSupported(Config.DepthMode.AUTOMATIC)
+            }.getOrDefault(false)
             val config = Config(created).apply {
                 planeFindingMode = Config.PlaneFindingMode.HORIZONTAL
                 updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE
                 lightEstimationMode = Config.LightEstimationMode.DISABLED
-                depthMode = Config.DepthMode.DISABLED
+                depthMode = if (depthSupported) Config.DepthMode.AUTOMATIC
+                else Config.DepthMode.DISABLED
                 focusMode = Config.FocusMode.AUTO
             }
             created.configure(config)
@@ -232,8 +243,7 @@ class ArFloorController(
             val placed = anchor != null
             setStatus(
                 if (placed) ArFloorState.PLACED else ArFloorState.SEARCHING,
-                if (placed) "Tracking again. The model stays on its floor spot."
-                else "Move the phone slowly to find the floor."
+                if (placed) MSG_PLACED else MSG_FIND_FLOOR
             )
             handler.post(renderLoop)
         } catch (e: CameraNotAvailableException) {
@@ -278,9 +288,11 @@ class ArFloorController(
         } catch (_: Exception) {
             null
         }
+        val depthImage: Image? = runCatching { frame.acquireDepthImage16Bits() }.getOrNull()
         val canvas = ensureBuffers()
         if (canvas == null) {
             image?.close()
+            depthImage?.close()
             return
         }
         renderer.drawCamera(canvas, image, displayRotation, viewportWidth, viewportHeight)
@@ -375,9 +387,42 @@ class ArFloorController(
             width = viewportWidth,
             height = viewportHeight,
             modelScale = modelScale,
-            modelYawRad = modelYawRad + rotateOffsetRad + phoneYawRad
+            modelYawRad = modelYawRad + rotateOffsetRad + phoneYawRad,
+            planePolygons = collectPlanePolygons(camera),
+            depthImage = depthImage
         )
+        depthImage?.close()
         publish()
+    }
+
+    /** Visible horizontal floor planes as world-space triangle fans. */
+    private fun collectPlanePolygons(camera: Camera): List<FloatArray> {
+        val planes = runCatching { session?.getAllTrackables(Plane::class.java) }.getOrNull()
+            ?: return emptyList()
+        val polygons = ArrayList<FloatArray>()
+        for (plane in planes) {
+            if (polygons.size >= MAX_DRAWN_PLANES) break
+            if (plane.trackingState != TrackingState.TRACKING) continue
+            if (plane.subsumedBy != null) continue
+            if (plane.type != Plane.Type.HORIZONTAL_UPWARD_FACING) continue
+            if (!plane.isPoseInPolygon(camera.pose)) continue
+            val buffer = plane.polygon
+            buffer.rewind()
+            val count = buffer.remaining() / 2
+            if (count < 3) continue
+            val points = FloatArray(count * 3)
+            val pose = plane.centerPose
+            for (i in 0 until count) {
+                val world = pose.transformPoint(
+                    floatArrayOf(buffer.get(i * 2), 0f, buffer.get(i * 2 + 1))
+                )
+                points[i * 3] = world[0]
+                points[i * 3 + 1] = world[1]
+                points[i * 3 + 2] = world[2]
+            }
+            polygons.add(points)
+        }
+        return polygons
     }
 
     private fun findFloorHit(frame: Frame, x: Float, y: Float): HitResult? {
