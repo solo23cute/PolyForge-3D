@@ -10,6 +10,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Shader
 import android.media.Image
+import android.util.Log
 import android.view.Surface
 import com.example.model.CompiledMesh
 import com.example.model.Vec3
@@ -68,6 +69,7 @@ class ArFloorRenderer(private val mesh: CompiledMesh) {
     private val tmpA = FloatArray(16)
     private val tmpB = FloatArray(16)
     private val mvp = FloatArray(16)
+    private var texturesLoaded = false
 
     init {
         val height = (mesh.boundsMax.y - mesh.boundsMin.y).coerceAtLeast(1e-3f)
@@ -78,28 +80,50 @@ class ArFloorRenderer(private val mesh: CompiledMesh) {
             localVertices[i * 3 + 1] = (v.y - mesh.boundsMin.y) * unit
             localVertices[i * 3 + 2] = (v.z - mesh.center.z) * unit
         }
-        textureShaders = buildTextureShaders()
     }
 
-    private fun buildTextureShaders(): Map<String, Triple<Int, Int, BitmapShader>> {
+    /**
+     * Builds texture bitmaps for the model. Call this from the render thread, not
+     * the main thread. Oversized textures and over-budget ones are skipped.
+     */
+    fun ensureTexturesLoaded() {
+        if (texturesLoaded) return
+        texturesLoaded = true
         val result = HashMap<String, Triple<Int, Int, BitmapShader>>()
+        var usedPixels = 0
         for (material in mesh.materials) {
+            if (result.size >= MAX_TEXTURES) break
             val texture = material.customTexture ?: continue
             if (result.containsKey(texture.id)) continue
-            if (texture.width <= 0 || texture.height <= 0) continue
-            if (texture.argbPixels.size != texture.width * texture.height) continue
-            val bitmap = try {
-                Bitmap.createBitmap(texture.argbPixels, texture.width, texture.height, Bitmap.Config.ARGB_8888)
-            } catch (_: Exception) {
+            val width = texture.width
+            val height = texture.height
+            if (width <= 0 || height <= 0) continue
+            if (texture.argbPixels.size != width * height) continue
+            if (width > MAX_TEXTURE_SIDE || height > MAX_TEXTURE_SIDE) {
+                Log.w(TAG, "Skipping ${width}x$height texture: over the side limit")
                 continue
             }
+            if (usedPixels + width * height > MAX_TEXTURE_PIXELS) {
+                Log.w(TAG, "Skipping ${width}x$height texture: over the memory budget")
+                continue
+            }
+            val bitmap = runCatching {
+                Bitmap.createBitmap(texture.argbPixels, width, height, Bitmap.Config.ARGB_8888)
+            }.getOrNull() ?: continue
             result[texture.id] = Triple(
-                texture.width,
-                texture.height,
+                width,
+                height,
                 BitmapShader(bitmap, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
             )
+            usedPixels += width * height
         }
-        return result
+        textureShaders = result
+    }
+
+    /** Drops the texture bitmaps when the AR view closes. */
+    fun releaseTextures() {
+        texturesLoaded = false
+        textureShaders = emptyMap()
     }
 
     fun drawCamera(
@@ -389,7 +413,11 @@ class ArFloorRenderer(private val mesh: CompiledMesh) {
     }
 
     private companion object {
+        const val TAG = "ArFloorRenderer"
         const val SEGMENTS = 64
         const val BUCKET_COUNT = 64
+        const val MAX_TEXTURES = 8
+        const val MAX_TEXTURE_SIDE = 2048
+        const val MAX_TEXTURE_PIXELS = 9_000_000
     }
 }

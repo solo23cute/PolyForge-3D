@@ -263,15 +263,30 @@ fun FloorArView(
                 )
 
                 if (status.state == ArFloorState.ERROR) {
-                    OutlinedButton(
-                        onClick = onUsePassthrough,
-                        border = BorderStroke(1.dp, StudioBorder),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("ar_use_passthrough_button")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text("Use camera-only view", color = Color.White)
+                        OutlinedButton(
+                            onClick = { controller.restart() },
+                            border = BorderStroke(1.dp, StudioBorder),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("ar_retry_floor_session_button")
+                        ) {
+                            Text("Try again", color = Color.White, maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = onUsePassthrough,
+                            border = BorderStroke(1.dp, StudioBorder),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("ar_use_passthrough_button")
+                        ) {
+                            Text("Use camera-only view", color = Color.White, maxLines = 2)
+                        }
                     }
                 }
 

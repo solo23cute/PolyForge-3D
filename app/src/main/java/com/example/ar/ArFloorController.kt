@@ -7,6 +7,7 @@ import android.media.Image
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
+import android.os.SystemClock
 import android.view.Surface
 import com.example.model.CompiledMesh
 import com.google.ar.core.Anchor
@@ -60,8 +61,9 @@ class ArFloorController(
     @Volatile private var recenterRequested = false
     @Volatile private var pausedByLifecycle = false
     private var modelYawRad = 0f
-    // Handler-thread only: rebuild a stopped anchor at its last pose after a pause.
-    private var recreateAnchorOnNextFrame = false
+    // Handler-thread only: rate limit for rebuilding a stopped anchor.
+    private var lastAnchorRecreateMs = 0L
+    private var anchorRebuildAttempts = 0
 
     private var session: Session? = null
     private var anchor: Anchor? = null
@@ -82,6 +84,7 @@ class ArFloorController(
             anchor = null
             session?.close()
             session = null
+            renderer.releaseTextures()
         }
         thread.quitSafely()
     }
@@ -101,11 +104,31 @@ class ArFloorController(
         }
     }
 
+    /** Closes the session and opens a fresh one, for the Try again button. */
+    fun restart() {
+        handler.post {
+            running = false
+            loopToken += 1
+            pendingPlace.set(null)
+            anchor?.detach()
+            anchor = null
+            lastAnchorRecreateMs = 0L
+            anchorRebuildAttempts = 0
+            try {
+                session?.close()
+            } catch (_: Exception) {
+                // The session may already be closed or broken.
+            }
+            session = null
+            setStatus(ArFloorState.SEARCHING, "Restarting floor detection...")
+            openSession()
+        }
+    }
+
     /** Reacquires the camera and starts rendering again after a pause. */
     fun resume() {
         pausedByLifecycle = false
         handler.post {
-            if (!running && anchor != null) recreateAnchorOnNextFrame = true
             val current = session
             if (current == null) {
                 openSession()
@@ -141,7 +164,8 @@ class ArFloorController(
         handler.post {
             anchor?.detach()
             anchor = null
-            recreateAnchorOnNextFrame = false
+            lastAnchorRecreateMs = 0L
+            anchorRebuildAttempts = 0
             rotateOffsetRad = 0f
             setStatus(ArFloorState.SEARCHING, "Move the phone slowly to find the floor.")
         }
@@ -200,6 +224,8 @@ class ArFloorController(
     private fun startRendering(activeSession: Session) {
         if (running) return
         try {
+            // Build texture bitmaps here, not on the main thread.
+            renderer.ensureTexturesLoaded()
             activeSession.resume()
             running = true
             loopToken += 1
@@ -260,17 +286,26 @@ class ArFloorController(
         renderer.drawCamera(canvas, image, displayRotation, viewportWidth, viewportHeight)
         image?.close()
 
-        // A paused session can leave the anchor stopped. Rebuild it at the last pose
-        // so it can track again, once the camera is tracking.
+        // A paused session can leave the anchor stopped or paused, and the new
+        // anchor can start out untracked. Rebuild it once per second until it
+        // tracks, but stop after a few tries so a lost anchor cannot churn.
         val placedAnchor = anchor
-        if (placedAnchor != null && recreateAnchorOnNextFrame && tracking) {
-            val pose = placedAnchor.pose
-            val created = runCatching { session?.createAnchor(pose) }.getOrNull()
-            if (created != null) {
-                placedAnchor.detach()
-                anchor = created
-                recreateAnchorOnNextFrame = false
+        if (placedAnchor != null && tracking && placedAnchor.trackingState != TrackingState.TRACKING) {
+            if (anchorRebuildAttempts < MAX_ANCHOR_REBUILDS) {
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastAnchorRecreateMs > 1000L) {
+                    lastAnchorRecreateMs = now
+                    anchorRebuildAttempts += 1
+                    val pose = placedAnchor.pose
+                    val created = runCatching { session?.createAnchor(pose) }.getOrNull()
+                    if (created != null) {
+                        placedAnchor.detach()
+                        anchor = created
+                    }
+                }
             }
+        } else if (placedAnchor?.trackingState == TrackingState.TRACKING) {
+            anchorRebuildAttempts = 0
         }
 
         val request = pendingPlace.getAndSet(null)
@@ -282,7 +317,8 @@ class ArFloorController(
                 if (hit != null) {
                     anchor?.detach()
                     anchor = hit.createAnchor()
-                    recreateAnchorOnNextFrame = false
+                    lastAnchorRecreateMs = 0L
+                    anchorRebuildAttempts = 0
                     modelYawRad = yawTowardCamera(camera, hit.hitPose)
                     rotateOffsetRad = 0f
                     phoneYawRad = 0f
@@ -309,8 +345,14 @@ class ArFloorController(
         }
 
         val anchorMatrix = anchor?.let { placed ->
+            // Paused still holds position, so only a stopped anchor reads as lost.
             if (placed.trackingState == TrackingState.STOPPED) {
                 setStatus(ArFloorState.TRACKING_LOST, "Tracking lost. Move the phone slowly.")
+            } else {
+                setStatus(
+                    ArFloorState.PLACED,
+                    "Placed on the floor. Walk around to check it stays in place."
+                )
             }
             if (recenterRequested && placed.trackingState == TrackingState.TRACKING) {
                 modelYawRad = yawTowardCamera(camera, placed.pose)
@@ -401,5 +443,9 @@ class ArFloorController(
         is SecurityException -> "Camera access is required for AR."
         is UnavailableException -> "Floor detection is not available on this device."
         else -> error.localizedMessage ?: "AR session failed."
+    }
+
+    private companion object {
+        const val MAX_ANCHOR_REBUILDS = 5
     }
 }
