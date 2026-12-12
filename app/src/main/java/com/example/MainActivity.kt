@@ -23,7 +23,6 @@ import androidx.compose.material.icons.outlined.FolderSpecial
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.MovieCreation
 import androidx.compose.material.icons.outlined.ViewInAr
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -37,13 +36,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -61,7 +57,6 @@ import androidx.navigation.compose.rememberNavController
 import com.example.ai.configureAppCheck
 import com.example.crash.CrashReportHost
 import com.example.crash.CrashReporter
-import com.example.data.FirestoreModelRepository
 import com.example.ui.screens.ArViewerScreen
 import com.example.ui.screens.ForgeScreen
 import com.example.ui.screens.LibraryScreen
@@ -71,10 +66,6 @@ import com.example.ui.screens.ViewerScreen
 import com.example.ui.theme.PolyForgeTheme
 import com.example.viewmodel.LiveVoiceViewModel
 import com.example.viewmodel.StudioViewModel
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
-import com.google.firebase.firestore.FirebaseFirestore
-import kotlinx.coroutines.tasks.await
 
 private const val ROUTE_FORGE = "forge"
 private const val ROUTE_VIEWER = "viewer"
@@ -82,9 +73,6 @@ private const val ROUTE_AR = "ar"
 private const val ROUTE_CLIPS = "clips"
 private const val ROUTE_VOICE = "voice"
 private const val ROUTE_LIBRARY = "library"
-
-/** User id used when no cloud session exists. Local data still works. */
-private const val GUEST_USER_ID = "guest"
 
 private data class StudioDestination(
     val route: String,
@@ -125,57 +113,23 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun AppContent() {
-    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
-    var sessionFailed by remember { mutableStateOf(false) }
-
-    LaunchedEffect(Unit) {
-        if (Firebase.auth.currentUser == null) {
-            currentUser = runCatching {
-                Firebase.auth.signInAnonymously().await().user
-            }.getOrNull()
-            sessionFailed = currentUser == null
+    val appContext = LocalContext.current.applicationContext
+    val studioViewModel: StudioViewModel = viewModel(
+        factory = viewModelFactory {
+            initializer {
+                StudioViewModel(appContext = appContext)
+            }
         }
-    }
-
-    val activeUser = currentUser
-    if (activeUser == null && !sessionFailed) {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator()
-        }
-    } else {
-        val uid = activeUser?.uid ?: GUEST_USER_ID
-        key(uid) {
-            val appContext = LocalContext.current.applicationContext
-            val studioViewModel: StudioViewModel = viewModel(
-                key = uid,
-                factory = viewModelFactory {
-                    initializer {
-                        val db = FirebaseFirestore.getInstance(
-                            appContext.getString(R.string.firestore_database_id)
-                        )
-                        StudioViewModel(
-                            appContext = appContext,
-                            firestoreRepository = FirestoreModelRepository(db),
-                            currentUserId = uid
-                        )
-                    }
-                }
-            )
-            val voiceViewModel: LiveVoiceViewModel = viewModel(key = "voice_$uid")
-            PolyForgeStudioApp(
-                userDisplayName = activeUser?.displayName,
-                userEmail = activeUser?.email,
-                studioViewModel = studioViewModel,
-                voiceViewModel = voiceViewModel
-            )
-        }
-    }
+    )
+    val voiceViewModel: LiveVoiceViewModel = viewModel()
+    PolyForgeStudioApp(
+        studioViewModel = studioViewModel,
+        voiceViewModel = voiceViewModel
+    )
 }
 
 @Composable
 fun PolyForgeStudioApp(
-    userDisplayName: String?,
-    userEmail: String?,
     studioViewModel: StudioViewModel,
     voiceViewModel: LiveVoiceViewModel
 ) {
@@ -197,8 +151,6 @@ fun PolyForgeStudioApp(
     val lodConfig by studioViewModel.lodConfig.collectAsStateWithLifecycle()
     val isGeneratingLod by studioViewModel.isGeneratingLod.collectAsStateWithLifecycle()
     val videoGenState by studioViewModel.videoGenState.collectAsStateWithLifecycle()
-    val cloudModelsState by studioViewModel.cloudModelsState.collectAsStateWithLifecycle()
-    val cloudSyncError by studioViewModel.cloudSyncError.collectAsStateWithLifecycle()
     val savedModels by studioViewModel.savedModels.collectAsStateWithLifecycle()
     val savedVideos by studioViewModel.savedVideos.collectAsStateWithLifecycle()
     val customInstructions by studioViewModel.customInstructions.collectAsStateWithLifecycle()
@@ -448,11 +400,6 @@ fun PolyForgeStudioApp(
                     composable(ROUTE_LIBRARY) {
                         LibraryScreen(
                             models = savedModels,
-                            cloudModelsState = cloudModelsState,
-                            userDisplayName = userDisplayName,
-                            userEmail = userEmail,
-                            syncErrorMessage = cloudSyncError,
-                            onDismissSyncError = { studioViewModel.clearCloudSyncError() },
                             onOpenModel = { studioViewModel.loadSavedModel(it, openViewer = true) },
                             onDeleteModel = { studioViewModel.deleteSavedModel(it) },
                             onGoToForge = { navigateTo(ROUTE_FORGE) }

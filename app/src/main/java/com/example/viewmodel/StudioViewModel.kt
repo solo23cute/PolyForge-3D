@@ -8,10 +8,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.AiStudioService
 import com.example.data.AppDatabase
-import com.example.data.CloudModelProject
-import com.example.data.CloudUiState
 import com.example.data.CustomInstructionEntity
-import com.example.data.FirestoreModelRepository
 import com.example.data.SavedModelEntity
 import com.example.data.SavedVideoEntity
 import com.example.data.StudioRepository
@@ -39,7 +36,6 @@ import com.example.model.VideoStoryboard
 import com.example.ui.components.CameraState
 import com.example.video.VideoClipEncoder
 import com.google.firebase.ai.type.QuotaExceededException
-import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
@@ -112,45 +108,14 @@ sealed interface TextureUpscaleUiState {
 }
 
 class StudioViewModel(
-    private val appContext: Context,
-    private val firestoreRepository: FirestoreModelRepository,
-    @Suppress("unused") private val currentUserId: String
+    private val appContext: Context
 ) : ViewModel() {
 
     private val database = AppDatabase.getInstance(appContext)
     private val repository = StudioRepository(database.studioDao())
     private val aiService = AiStudioService()
 
-    private val cloudIdToUiId = ConcurrentHashMap<String, Long>()
-    private val uiIdToCloudId = ConcurrentHashMap<Long, String>()
-    private val nextUiId = AtomicLong(1L)
-
-    val cloudModelsState: StateFlow<CloudUiState<List<CloudModelProject>>> =
-        firestoreRepository.observeUserModels()
-            .map<List<CloudModelProject>, CloudUiState<List<CloudModelProject>>> { projects ->
-                CloudUiState.Success(projects)
-            }
-            .catch { error ->
-                val firestoreError = generateSequence(error) { it.cause }
-                    .filterIsInstance<FirebaseFirestoreException>()
-                    .firstOrNull()
-                if (firestoreError == null && error is CancellationException) throw error
-                val rootError = firestoreError ?: error
-                emit(CloudUiState.Error(rootError.localizedMessage ?: "Failed to sync 3D models from cloud."))
-            }
-            .stateIn(
-                scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(5000L),
-                initialValue = CloudUiState.Loading
-            )
-
-    val savedModels: StateFlow<List<SavedModelEntity>> = cloudModelsState
-        .map { state ->
-            when (state) {
-                is CloudUiState.Success -> state.data.map { project -> project.toSavedModelEntity() }
-                else -> emptyList()
-            }
-        }
+    val savedModels: StateFlow<List<SavedModelEntity>> = repository.models
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     val savedVideos: StateFlow<List<SavedVideoEntity>> = repository.videos
@@ -168,7 +133,7 @@ class StudioViewModel(
     private val _currentMesh = MutableStateFlow<CompiledMesh?>(null)
     val currentMesh: StateFlow<CompiledMesh?> = _currentMesh.asStateFlow()
 
-    private var currentCloudModelId: String? = null
+    private var currentModelId: Long? = null
 
     private val _cameraState = MutableStateFlow(CameraState())
     val cameraState: StateFlow<CameraState> = _cameraState.asStateFlow()
@@ -178,9 +143,6 @@ class StudioViewModel(
 
     private val _videoGenState = MutableStateFlow<VideoGenUiState>(VideoGenUiState.Idle)
     val videoGenState: StateFlow<VideoGenUiState> = _videoGenState.asStateFlow()
-
-    private val _cloudSyncError = MutableStateFlow<String?>(null)
-    val cloudSyncError: StateFlow<String?> = _cloudSyncError.asStateFlow()
 
     private val _aiTextureState = MutableStateFlow<AiTextureUiState>(AiTextureUiState.Idle)
     val aiTextureState: StateFlow<AiTextureUiState> = _aiTextureState.asStateFlow()
@@ -213,39 +175,6 @@ class StudioViewModel(
 
     init {
         seedDefaultInstructionPresetsIfEmpty()
-        migrateLegacyLocalModelsToCloud()
-    }
-
-    private fun uiIdForCloudId(cloudId: String): Long {
-        val existing = cloudIdToUiId[cloudId]
-        if (existing != null) return existing
-        val created = nextUiId.getAndIncrement()
-        val prev = cloudIdToUiId.putIfAbsent(cloudId, created)
-        val finalId = prev ?: created
-        uiIdToCloudId[finalId] = cloudId
-        return finalId
-    }
-
-    private fun CloudModelProject.toSavedModelEntity(): SavedModelEntity {
-        val bp = toModelBlueprint()
-        val json = BlueprintJsonCodec.toJson(bp)
-        val uiId = uiIdForCloudId(id)
-        val detailLabel = enumValues<DetailLevel>()
-            .firstOrNull { it.name == detailLevel }?.label ?: DetailLevel.STYLIZED.label
-        val timestampMs = (updatedAt ?: createdAt)?.toDate()?.time ?: System.currentTimeMillis()
-        return SavedModelEntity(
-            id = uiId,
-            title = title,
-            prompt = prompt,
-            category = category,
-            detailLevel = detailLabel,
-            blueprintJson = json,
-            vertexCount = vertexCount.toInt(),
-            triangleCount = triangleCount.toInt(),
-            partCount = partCount.toInt(),
-            primaryColorHex = primaryColorHex,
-            createdAt = timestampMs
-        )
     }
 
     private fun seedDefaultInstructionPresetsIfEmpty() {
@@ -275,42 +204,6 @@ class StudioViewModel(
                 )
             }
         }
-    }
-
-    private fun migrateLegacyLocalModelsToCloud() {
-        viewModelScope.launch {
-            try {
-                val localModels = repository.models.first()
-                for (local in localModels) {
-                    val blueprint = withContext(Dispatchers.Default) {
-                        BlueprintJsonCodec.fromJson(local.blueprintJson)
-                    }
-                    val detail = DetailLevel.entries.firstOrNull {
-                        it.label.equals(local.detailLevel, ignoreCase = true) ||
-                            it.name.equals(local.detailLevel, ignoreCase = true)
-                    } ?: DetailLevel.STYLIZED
-                    val res = firestoreRepository.createModel(
-                        blueprint = blueprint,
-                        prompt = local.prompt,
-                        category = local.category,
-                        detailLevel = detail,
-                        vertexCount = local.vertexCount,
-                        triangleCount = local.triangleCount
-                    )
-                    if (res.isSuccess) {
-                        repository.deleteModel(local.id)
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w(TAG, "Legacy local model migration skipped or partial: ${e.message}")
-            }
-        }
-    }
-
-    fun clearCloudSyncError() {
-        _cloudSyncError.value = null
     }
 
     fun consumeNavigateToViewer() {
@@ -360,32 +253,24 @@ class StudioViewModel(
                     customInstruction = activeInstruction
                 )
 
-                _forgeState.value = ForgeUiState.Generating("Compiling 3D mesh & syncing to cloud...")
+                _forgeState.value = ForgeUiState.Generating("Compiling 3D mesh...")
                 val mesh = withContext(Dispatchers.Default) {
                     MeshBuilder.compile(blueprint)
                 }
-
-                val cloudResult = firestoreRepository.createModel(
-                    blueprint = blueprint,
-                    prompt = prompt.trim().ifBlank { "Image-to-3D Reference" },
-                    category = category.label,
-                    detailLevel = detailLevel,
-                    vertexCount = mesh.vertexCount,
-                    triangleCount = mesh.triangleCount
+                val uiId = repository.saveModel(
+                    SavedModelEntity(
+                        title = blueprint.title,
+                        prompt = prompt.trim().ifBlank { "Image-to-3D Reference" },
+                        category = category.label,
+                        detailLevel = detailLevel.label,
+                        blueprintJson = BlueprintJsonCodec.toJson(blueprint),
+                        vertexCount = mesh.vertexCount,
+                        triangleCount = mesh.triangleCount,
+                        partCount = blueprint.parts.size,
+                        primaryColorHex = blueprint.parts.firstOrNull()?.colorHex ?: "#22D3EE"
+                    )
                 )
-
-                val cloudId = cloudResult.getOrNull()
-                if (cloudResult.isFailure) {
-                    _cloudSyncError.value = cloudResult.exceptionOrNull()?.localizedMessage
-                        ?: "Model created locally but failed to sync to cloud."
-                }
-                val uiId = if (cloudId != null) {
-                    currentCloudModelId = cloudId
-                    uiIdForCloudId(cloudId)
-                } else {
-                    currentCloudModelId = null
-                    0L
-                }
+                currentModelId = uiId
 
                 _currentBlueprint.value = blueprint
                 _currentMesh.value = mesh
@@ -419,7 +304,7 @@ class StudioViewModel(
                 val mesh = withContext(Dispatchers.Default) {
                     MeshBuilder.compile(blueprint)
                 }
-                currentCloudModelId = uiIdToCloudId[entity.id]
+                currentModelId = entity.id
                 _currentBlueprint.value = blueprint
                 _currentMesh.value = mesh
                 resetLodState(mesh)
@@ -436,14 +321,10 @@ class StudioViewModel(
     }
 
     fun deleteSavedModel(entity: SavedModelEntity) {
-        val cloudId = uiIdToCloudId[entity.id] ?: return
         viewModelScope.launch {
-            val res = firestoreRepository.deleteModel(cloudId)
-            if (res.isFailure) {
-                _cloudSyncError.value = res.exceptionOrNull()?.localizedMessage
-                    ?: "Failed to delete model from cloud."
-            } else if (currentCloudModelId == cloudId) {
-                currentCloudModelId = null
+            repository.deleteModel(entity.id)
+            if (currentModelId == entity.id) {
+                currentModelId = null
             }
         }
     }
@@ -497,13 +378,12 @@ class StudioViewModel(
         _currentMesh.value = mesh.copy(materials = updatedMaterials)
 
         if (persistToDb) {
-            val cloudId = currentCloudModelId ?: return
+            val modelId = currentModelId ?: return
             viewModelScope.launch {
-                val res = firestoreRepository.updateModelMaterials(cloudId, updatedBlueprint)
-                if (res.isFailure) {
-                    _cloudSyncError.value = res.exceptionOrNull()?.localizedMessage
-                        ?: "Failed to sync material edits to cloud."
-                }
+                val saved = repository.models.first().firstOrNull { it.id == modelId } ?: return@launch
+                repository.saveModel(
+                    saved.copy(blueprintJson = BlueprintJsonCodec.toJson(updatedBlueprint))
+                )
             }
         }
     }

@@ -30,11 +30,9 @@ import androidx.compose.material.icons.filled.ViewInAr
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -50,8 +48,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.R
-import com.example.data.CloudModelProject
-import com.example.data.CloudUiState
 import com.example.crash.testCrashOnLongPress
 import com.example.data.SavedModelEntity
 import com.example.mesh.MeshBuilder
@@ -63,11 +59,6 @@ import java.util.Locale
 @Composable
 fun LibraryScreen(
     models: List<SavedModelEntity>,
-    cloudModelsState: CloudUiState<List<CloudModelProject>>,
-    userDisplayName: String?,
-    userEmail: String?,
-    syncErrorMessage: String?,
-    onDismissSyncError: () -> Unit,
     onOpenModel: (SavedModelEntity) -> Unit,
     onDeleteModel: (SavedModelEntity) -> Unit,
     onGoToForge: () -> Unit,
@@ -86,40 +77,7 @@ fun LibraryScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            item {
-                CloudSyncAccountCard(
-                    cloudModelsState = cloudModelsState,
-                    userDisplayName = userDisplayName,
-                    userEmail = userEmail,
-                    syncErrorMessage = syncErrorMessage,
-                    onDismissSyncError = onDismissSyncError
-                )
-            }
-
-            if (cloudModelsState is CloudUiState.Loading && models.isEmpty()) {
-                item {
-                    Card(
-                        shape = MaterialTheme.shapes.large,
-                        border = BorderStroke(1.dp, StudioBorder),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(20.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
-                            Text(
-                                text = "Syncing your 3D models from Cloud Firestore...",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-            } else if (models.isEmpty()) {
+            if (models.isEmpty()) {
                 item {
                     Box(
                         modifier = Modifier
@@ -141,11 +99,11 @@ fun LibraryScreen(
                                     .clip(MaterialTheme.shapes.large)
                             )
                             Text(
-                                text = "Your Cloud 3D Library Is Empty",
+                                text = "Your 3D Library Is Empty",
                                 style = MaterialTheme.typography.headlineSmall
                             )
                             Text(
-                                text = "Every 3D character, prop, or architecture asset you forge syncs automatically across your devices for instant viewing and OBJ, FBX, or glTF export.",
+                                text = "Every model you forge is saved on this phone for instant viewing and OBJ, FBX, or glTF export.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -166,11 +124,11 @@ fun LibraryScreen(
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
-                            text = "Cloud Synced 3D Assets",
+                            text = "3D Models",
                             style = MaterialTheme.typography.headlineSmall
                         )
                         Text(
-                            text = "${models.size} synced models ready across devices for inspection and export",
+                            text = "${models.size} models saved on this phone",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -260,112 +218,6 @@ fun LibraryScreen(
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun CloudSyncAccountCard(
-    cloudModelsState: CloudUiState<List<CloudModelProject>>,
-    userDisplayName: String?,
-    userEmail: String?,
-    syncErrorMessage: String?,
-    onDismissSyncError: () -> Unit
-) {
-    val isError = cloudModelsState is CloudUiState.Error || !syncErrorMessage.isNullOrBlank()
-    val statusText = when {
-        !syncErrorMessage.isNullOrBlank() -> syncErrorMessage
-        cloudModelsState is CloudUiState.Error -> cloudModelsState.message
-        cloudModelsState is CloudUiState.Loading -> "Connecting to Cloud Firestore..."
-        else -> "Real-time cloud sync active"
-    }
-
-    Card(
-        shape = MaterialTheme.shapes.large,
-        border = BorderStroke(1.dp, StudioBorder),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(
-                        imageVector = if (isError) Icons.Default.CloudOff else Icons.Default.CloudDone,
-                        contentDescription = if (isError) "Cloud sync issue" else "Cloud sync active",
-                        tint = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
-                    )
-                    Column {
-                        Text(
-                            text = userDisplayName?.takeIf { it.isNotBlank() } ?: "Guest",
-                            style = MaterialTheme.typography.titleSmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (!userEmail.isNullOrBlank()) {
-                            Text(
-                                text = userEmail,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-            }
-
-            Surface(
-                color = if (isError) {
-                    MaterialTheme.colorScheme.errorContainer
-                } else {
-                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                },
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = statusText,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (isError) {
-                            MaterialTheme.colorScheme.onErrorContainer
-                        } else {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (!syncErrorMessage.isNullOrBlank()) {
-                        TextButton(onClick = onDismissSyncError) {
-                            Text("Dismiss")
-                        }
-                    }
-                }
-            }
-
-            Text(
-                text = "Version ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.testCrashOnLongPress()
-            )
         }
     }
 }
