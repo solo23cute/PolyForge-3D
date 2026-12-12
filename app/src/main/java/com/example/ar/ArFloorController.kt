@@ -58,10 +58,15 @@ class ArFloorController(
     @Volatile private var rotateOffsetRad = 0f
     @Volatile private var phoneYawRad = 0f
     @Volatile private var recenterRequested = false
+    @Volatile private var pausedByLifecycle = false
     private var modelYawRad = 0f
+    // Handler-thread only: rebuild a stopped anchor at its last pose after a pause.
+    private var recreateAnchorOnNextFrame = false
 
     private var session: Session? = null
     private var anchor: Anchor? = null
+    // Handler-thread only: bumps so an old render loop stops after pause/resume.
+    private var loopToken = 0
     private val pendingPlace = AtomicReference<FloatArray?>(null)
 
     private var lastStatus: ArFloorStatus? = null
@@ -81,6 +86,35 @@ class ArFloorController(
         thread.quitSafely()
     }
 
+    /** Releases the camera when the screen leaves the foreground. Keeps the anchor. */
+    fun pause() {
+        pausedByLifecycle = true
+        handler.post {
+            if (!running) return@post
+            running = false
+            loopToken += 1
+            try {
+                session?.pause()
+            } catch (_: Exception) {
+                // The session may already be paused or closed.
+            }
+        }
+    }
+
+    /** Reacquires the camera and starts rendering again after a pause. */
+    fun resume() {
+        pausedByLifecycle = false
+        handler.post {
+            if (!running && anchor != null) recreateAnchorOnNextFrame = true
+            val current = session
+            if (current == null) {
+                openSession()
+            } else if (!running && viewportWidth > 0 && viewportHeight > 0) {
+                startRendering(current)
+            }
+        }
+    }
+
     fun setViewport(width: Int, height: Int, rotation: Int) {
         if (width <= 0 || height <= 0) return
         if (viewportWidth == width && viewportHeight == height && displayRotation == rotation) return
@@ -88,7 +122,13 @@ class ArFloorController(
         viewportHeight = height
         displayRotation = rotation
         handler.post {
-            session?.setDisplayGeometry(rotation, width, height)
+            val current = session
+            if (current == null) {
+                openSession()
+                return@post
+            }
+            current.setDisplayGeometry(rotation, width, height)
+            if (!running && !pausedByLifecycle) startRendering(current)
         }
     }
 
@@ -97,23 +137,18 @@ class ArFloorController(
         pendingPlace.set(floatArrayOf(x, y))
     }
 
-    fun placeAtCenter() {
-        val w = viewportWidth.toFloat()
-        val h = viewportHeight.toFloat()
-        if (w > 0f && h > 0f) pendingPlace.set(floatArrayOf(w * 0.5f, h * 0.5f))
-    }
-
     fun clearPlacement() {
         handler.post {
             anchor?.detach()
             anchor = null
+            recreateAnchorOnNextFrame = false
             rotateOffsetRad = 0f
             setStatus(ArFloorState.SEARCHING, "Move the phone slowly to find the floor.")
         }
     }
 
     fun setModelScale(meters: Float) {
-        modelScale = meters.coerceIn(0.10f, 2.50f)
+        modelScale = meters.coerceIn(0.10f, 1.50f)
     }
 
     fun rotateModel(degrees: Float) {
@@ -138,7 +173,7 @@ class ArFloorController(
     }
 
     private fun openSession() {
-        if (running) return
+        if (session != null) return
         try {
             val created = Session(context)
             val config = Config(created).apply {
@@ -149,14 +184,34 @@ class ArFloorController(
                 focusMode = Config.FocusMode.AUTO
             }
             created.configure(config)
-            if (viewportWidth > 0 && viewportHeight > 0) {
-                created.setDisplayGeometry(displayRotation, viewportWidth, viewportHeight)
-            }
-            created.resume()
             session = created
+            // ARCore needs the display size before the camera starts.
+            if (viewportWidth > 0 && viewportHeight > 0 && !pausedByLifecycle) {
+                created.setDisplayGeometry(displayRotation, viewportWidth, viewportHeight)
+                startRendering(created)
+            } else {
+                setStatus(ArFloorState.SEARCHING, "Starting floor detection...")
+            }
+        } catch (e: Exception) {
+            setStatus(ArFloorState.ERROR, messageFor(e))
+        }
+    }
+
+    private fun startRendering(activeSession: Session) {
+        if (running) return
+        try {
+            activeSession.resume()
             running = true
-            setStatus(ArFloorState.SEARCHING, "Move the phone slowly to find the floor.")
+            loopToken += 1
+            val placed = anchor != null
+            setStatus(
+                if (placed) ArFloorState.PLACED else ArFloorState.SEARCHING,
+                if (placed) "Tracking again. The model stays on its floor spot."
+                else "Move the phone slowly to find the floor."
+            )
             handler.post(renderLoop)
+        } catch (e: CameraNotAvailableException) {
+            setStatus(ArFloorState.ERROR, messageFor(e))
         } catch (e: Exception) {
             setStatus(ArFloorState.ERROR, messageFor(e))
         }
@@ -165,7 +220,8 @@ class ArFloorController(
     private val renderLoop = Runnable {
         val activeSession = session
         if (activeSession == null) return@Runnable
-        while (running) {
+        val token = loopToken
+        while (running && loopToken == token) {
             try {
                 val frame = activeSession.update()
                 renderFrame(frame)
@@ -204,6 +260,19 @@ class ArFloorController(
         renderer.drawCamera(canvas, image, displayRotation, viewportWidth, viewportHeight)
         image?.close()
 
+        // A paused session can leave the anchor stopped. Rebuild it at the last pose
+        // so it can track again, once the camera is tracking.
+        val placedAnchor = anchor
+        if (placedAnchor != null && recreateAnchorOnNextFrame && tracking) {
+            val pose = placedAnchor.pose
+            val created = runCatching { session?.createAnchor(pose) }.getOrNull()
+            if (created != null) {
+                placedAnchor.detach()
+                anchor = created
+                recreateAnchorOnNextFrame = false
+            }
+        }
+
         val request = pendingPlace.getAndSet(null)
         if (request != null) {
             if (!tracking) {
@@ -213,6 +282,7 @@ class ArFloorController(
                 if (hit != null) {
                     anchor?.detach()
                     anchor = hit.createAnchor()
+                    recreateAnchorOnNextFrame = false
                     modelYawRad = yawTowardCamera(camera, hit.hitPose)
                     rotateOffsetRad = 0f
                     phoneYawRad = 0f

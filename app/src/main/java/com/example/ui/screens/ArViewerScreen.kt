@@ -108,6 +108,8 @@ fun ArViewerScreen(
     var arAvailability by remember {
         mutableStateOf(checkArCoreAvailability(context))
     }
+    // The floor session can be left for the camera preview when it fails.
+    var passthroughOnly by rememberSaveable { mutableStateOf(false) }
     val arCoreInstalled = arAvailability == ArCoreApk.Availability.SUPPORTED_INSTALLED
     val arCoreInstallable = arAvailability == ArCoreApk.Availability.SUPPORTED_NOT_INSTALLED ||
         arAvailability == ArCoreApk.Availability.SUPPORTED_APK_TOO_OLD
@@ -169,16 +171,20 @@ fun ArViewerScreen(
     var cameraRetryTick by remember { mutableIntStateOf(0) }
     var deviceYaw by remember { mutableFloatStateOf(0f) }
 
+    val useFloorAr = mesh != null && hasPermission && arCoreInstalled && !passthroughOnly
+
+    // The floor view runs its own sensor listener, so do not start a second one.
     SensorFollower(
-        enabled = motionEnabled,
+        enabled = motionEnabled && !useFloorAr,
         restartKey = recenterTick,
         onYawChange = { deviceYaw = it }
     )
 
-    if (mesh != null && hasPermission && arCoreInstalled) {
+    if (useFloorAr) {
         FloorArView(
             mesh = mesh,
             onBack = onBack,
+            onUsePassthrough = { passthroughOnly = true },
             modifier = modifier
         )
         return
@@ -270,7 +276,7 @@ fun ArViewerScreen(
                         )
                     }
                     Surface(
-                        color = if (arCoreInstalled) {
+                        color = if (arCoreInstalled && !passthroughOnly) {
                             StudioSuccess.copy(alpha = 0.18f)
                         } else {
                             Color(0x3322D3EE)
@@ -278,9 +284,11 @@ fun ArViewerScreen(
                         shape = RoundedCornerShape(8.dp)
                     ) {
                         Text(
-                            text = if (arCoreInstalled) "Floor anchored" else "Camera only",
+                            text = if (arCoreInstalled && !passthroughOnly) "Floor anchored"
+                            else "Camera only",
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (arCoreInstalled) StudioSuccess else Color(0xFF9FE7F5),
+                            color = if (arCoreInstalled && !passthroughOnly) StudioSuccess
+                            else Color(0xFF9FE7F5),
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )
@@ -368,7 +376,7 @@ fun ArViewerScreen(
                         )
                     }
                     Text(
-                        text = if (arCoreInstalled) {
+                        text = if (arCoreInstalled && !passthroughOnly) {
                             "Floor placement is active. The model stays on the detected floor while you move."
                         } else {
                             "Move the phone to look around the placed model. Drag to orbit, pinch to zoom. " +

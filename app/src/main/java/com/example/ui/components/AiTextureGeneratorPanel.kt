@@ -531,7 +531,7 @@ fun AiTextureGeneratorPanel(
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = if (upscaleMode == TextureUpscaleMode.AI) "${factor}× AI"
+                                    text = if (upscaleMode == TextureUpscaleMode.AI) "AI → ${targetW}px"
                                     else "${appliedFactor}× → ${targetW}px",
                                     maxLines = 1
                                 )

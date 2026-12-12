@@ -23,11 +23,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.RotateLeft
+import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.filled.MyLocation
-import androidx.compose.material.icons.filled.RotateLeft
-import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material.icons.filled.ViewInAr
-import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -58,6 +57,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.ar.ArFloorController
 import com.example.ar.ArFloorState
 import com.example.ar.ArFloorStatus
@@ -75,6 +77,7 @@ import kotlin.math.roundToInt
 fun FloorArView(
     mesh: CompiledMesh,
     onBack: () -> Unit,
+    onUsePassthrough: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -100,6 +103,20 @@ fun FloorArView(
     DisposableEffect(controller) {
         controller.start()
         onDispose { controller.stop() }
+    }
+
+    // Release the camera while the app is in the background, then resume tracking.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, controller) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> controller.pause()
+                Lifecycle.Event.ON_RESUME -> controller.resume()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     // A restored slider value must reach the controller before the first frame.
@@ -245,6 +262,19 @@ fun FloorArView(
                     color = if (status.state == ArFloorState.ERROR) Color(0xFFFF9AA2) else Color.White
                 )
 
+                if (status.state == ArFloorState.ERROR) {
+                    OutlinedButton(
+                        onClick = onUsePassthrough,
+                        border = BorderStroke(1.dp, StudioBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("ar_use_passthrough_button")
+                    ) {
+                        Text("Use camera-only view", color = Color.White)
+                    }
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -336,7 +366,7 @@ fun FloorArView(
                                 .testTag("ar_floor_rotate_left")
                         ) {
                             Icon(
-                                imageVector = Icons.Default.RotateLeft,
+                                imageVector = Icons.AutoMirrored.Filled.RotateLeft,
                                 contentDescription = null,
                                 tint = Color.White,
                                 modifier = Modifier.size(18.dp)
@@ -353,7 +383,7 @@ fun FloorArView(
                                 .testTag("ar_floor_rotate_right")
                         ) {
                             Icon(
-                                imageVector = Icons.Default.RotateRight,
+                                imageVector = Icons.AutoMirrored.Filled.RotateRight,
                                 contentDescription = null,
                                 tint = Color.White,
                                 modifier = Modifier.size(18.dp)
@@ -378,16 +408,6 @@ fun FloorArView(
                         style = MaterialTheme.typography.bodySmall,
                         color = Color(0xFF9FB2CC)
                     )
-                    Button(
-                        onClick = { controller.placeAtCenter() },
-                        enabled = status.state != ArFloorState.ERROR,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("ar_floor_place_button")
-                    ) {
-                        Text("Place at screen center")
-                    }
                 }
             }
         }

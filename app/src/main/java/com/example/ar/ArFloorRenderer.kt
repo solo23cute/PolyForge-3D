@@ -111,20 +111,23 @@ class ArFloorRenderer(private val mesh: CompiledMesh) {
     ) {
         canvas.drawColor(Color.rgb(11, 18, 32))
         if (image == null || width <= 0 || height <= 0) return
-        val bitmap = ensureCameraBitmap(image.width, image.height) ?: return
-        yuvToArgb(image, cameraPixels)
-        bitmap.setPixels(cameraPixels, 0, image.width, 0, 0, image.width, image.height)
+        // Half resolution keeps the colour conversion cheap on phone CPUs.
+        val imageWidth = max(1, image.width / 2)
+        val imageHeight = max(1, image.height / 2)
+        val bitmap = ensureCameraBitmap(imageWidth, imageHeight) ?: return
+        yuvToArgb(image, cameraPixels, imageWidth, imageHeight)
+        bitmap.setPixels(cameraPixels, 0, imageWidth, 0, 0, imageWidth, imageHeight)
 
         val rotation = cameraRotationDegrees(displayRotation)
-        val rotatedWidth = if (rotation % 180 == 0) image.width else image.height
-        val rotatedHeight = if (rotation % 180 == 0) image.height else image.width
+        val rotatedWidth = if (rotation % 180 == 0) imageWidth else imageHeight
+        val rotatedHeight = if (rotation % 180 == 0) imageHeight else imageWidth
         val cover = max(width.toFloat() / rotatedWidth, height.toFloat() / rotatedHeight)
 
         canvas.save()
         canvas.translate(width * 0.5f, height * 0.5f)
         canvas.rotate(rotation.toFloat())
         canvas.scale(cover, cover)
-        canvas.translate(-image.width * 0.5f, -image.height * 0.5f)
+        canvas.translate(-imageWidth * 0.5f, -imageHeight * 0.5f)
         canvas.drawBitmap(bitmap, 0f, 0f, cameraPaint)
         canvas.restore()
     }
@@ -257,7 +260,7 @@ class ArFloorRenderer(private val mesh: CompiledMesh) {
 
         val texture = material.customTexture
         val shaderEntry = texture?.let { textureShaders[it.id] }
-        if (shaderEntry != null && texture != null) {
+        if (texture != null && shaderEntry != null) {
             val (texW, texH, shader) = shaderEntry
             val u0 = mesh.uvs.getOrNull(tri.uv0) ?: return
             val u1 = mesh.uvs.getOrNull(tri.uv1) ?: return
@@ -356,9 +359,7 @@ class ArFloorRenderer(private val mesh: CompiledMesh) {
         }
     }
 
-    private fun yuvToArgb(image: Image, out: IntArray) {
-        val width = image.width
-        val height = image.height
+    private fun yuvToArgb(image: Image, out: IntArray, outWidth: Int, outHeight: Int) {
         val yPlane = image.planes[0]
         val uPlane = image.planes[1]
         val vPlane = image.planes[2]
@@ -366,13 +367,12 @@ class ArFloorRenderer(private val mesh: CompiledMesh) {
         val uBuffer = uPlane.buffer
         val vBuffer = vPlane.buffer
         var index = 0
-        for (row in 0 until height) {
-            val yRow = row * yPlane.rowStride
-            val uvRow = row / 2
-            for (col in 0 until width) {
-                val y = yBuffer.get(yRow + col * yPlane.pixelStride).toInt() and 0xFF
-                val u = (uBuffer.get(uvRow * uPlane.rowStride + (col / 2) * uPlane.pixelStride).toInt() and 0xFF) - 128
-                val v = (vBuffer.get(uvRow * vPlane.rowStride + (col / 2) * vPlane.pixelStride).toInt() and 0xFF) - 128
+        for (row in 0 until outHeight) {
+            val yRow = row * 2 * yPlane.rowStride
+            for (col in 0 until outWidth) {
+                val y = yBuffer.get(yRow + col * 2 * yPlane.pixelStride).toInt() and 0xFF
+                val u = (uBuffer.get(row * uPlane.rowStride + col * uPlane.pixelStride).toInt() and 0xFF) - 128
+                val v = (vBuffer.get(row * vPlane.rowStride + col * vPlane.pixelStride).toInt() and 0xFF) - 128
                 val r = (y + 1.402f * v).toInt().coerceIn(0, 255)
                 val g = (y - 0.344136f * u - 0.714136f * v).toInt().coerceIn(0, 255)
                 val b = (y + 1.772f * u).toInt().coerceIn(0, 255)
