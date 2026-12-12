@@ -22,7 +22,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
@@ -51,9 +50,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.R
-import com.example.crash.testCrashOnLongPress
 import com.example.data.CloudModelProject
 import com.example.data.CloudUiState
+import com.example.crash.testCrashOnLongPress
 import com.example.data.SavedModelEntity
 import com.example.mesh.MeshBuilder
 import com.example.ui.theme.StudioBorder
@@ -69,7 +68,6 @@ fun LibraryScreen(
     userEmail: String?,
     syncErrorMessage: String?,
     onDismissSyncError: () -> Unit,
-    onSignOut: () -> Unit,
     onOpenModel: (SavedModelEntity) -> Unit,
     onDeleteModel: (SavedModelEntity) -> Unit,
     onGoToForge: () -> Unit,
@@ -94,8 +92,7 @@ fun LibraryScreen(
                     userDisplayName = userDisplayName,
                     userEmail = userEmail,
                     syncErrorMessage = syncErrorMessage,
-                    onDismissSyncError = onDismissSyncError,
-                    onSignOut = onSignOut
+                    onDismissSyncError = onDismissSyncError
                 )
             }
 
@@ -273,8 +270,7 @@ private fun CloudSyncAccountCard(
     userDisplayName: String?,
     userEmail: String?,
     syncErrorMessage: String?,
-    onDismissSyncError: () -> Unit,
-    onSignOut: () -> Unit
+    onDismissSyncError: () -> Unit
 ) {
     val isError = cloudModelsState is CloudUiState.Error || !syncErrorMessage.isNullOrBlank()
     val statusText = when {
@@ -312,7 +308,7 @@ private fun CloudSyncAccountCard(
                     )
                     Column {
                         Text(
-                            text = userDisplayName?.takeIf { it.isNotBlank() } ?: "Google Account",
+                            text = userDisplayName?.takeIf { it.isNotBlank() } ?: "Guest",
                             style = MaterialTheme.typography.titleSmall,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -327,20 +323,6 @@ private fun CloudSyncAccountCard(
                             )
                         }
                     }
-                }
-                OutlinedButton(
-                    onClick = onSignOut,
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("sign_out_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.Logout,
-                        contentDescription = "Sign out",
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Sign Out")
                 }
             }
 

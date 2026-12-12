@@ -23,6 +23,7 @@ import androidx.compose.material.icons.outlined.FolderSpecial
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.MovieCreation
 import androidx.compose.material.icons.outlined.ViewInAr
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -34,7 +35,6 @@ import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -43,12 +43,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -63,21 +63,18 @@ import com.example.crash.CrashReportHost
 import com.example.crash.CrashReporter
 import com.example.data.FirestoreModelRepository
 import com.example.ui.screens.ArViewerScreen
-import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.ForgeScreen
 import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.LiveVoiceScreen
 import com.example.ui.screens.VideoClipsScreen
 import com.example.ui.screens.ViewerScreen
-import com.example.ui.screens.signOutUser
 import com.example.ui.theme.PolyForgeTheme
 import com.example.viewmodel.LiveVoiceViewModel
 import com.example.viewmodel.StudioViewModel
 import com.google.firebase.Firebase
-import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.tasks.await
 
 private const val ROUTE_FORGE = "forge"
 private const val ROUTE_VIEWER = "viewer"
@@ -85,6 +82,9 @@ private const val ROUTE_AR = "ar"
 private const val ROUTE_CLIPS = "clips"
 private const val ROUTE_VOICE = "voice"
 private const val ROUTE_LIBRARY = "library"
+
+/** User id used when no cloud session exists. Local data still works. */
+private const val GUEST_USER_ID = "guest"
 
 private data class StudioDestination(
     val route: String,
@@ -126,20 +126,24 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun AppContent() {
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+    var sessionFailed by remember { mutableStateOf(false) }
 
-    DisposableEffect(Unit) {
-        val listener = FirebaseAuth.AuthStateListener { auth ->
-            currentUser = auth.currentUser
+    LaunchedEffect(Unit) {
+        if (Firebase.auth.currentUser == null) {
+            currentUser = runCatching {
+                Firebase.auth.signInAnonymously().await().user
+            }.getOrNull()
+            sessionFailed = currentUser == null
         }
-        Firebase.auth.addAuthStateListener(listener)
-        onDispose { Firebase.auth.removeAuthStateListener(listener) }
     }
 
     val activeUser = currentUser
-    if (activeUser == null) {
-        AuthScreen(onAuthSuccess = { currentUser = Firebase.auth.currentUser })
+    if (activeUser == null && !sessionFailed) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator()
+        }
     } else {
-        val uid = activeUser.uid
+        val uid = activeUser?.uid ?: GUEST_USER_ID
         key(uid) {
             val appContext = LocalContext.current.applicationContext
             val studioViewModel: StudioViewModel = viewModel(
@@ -159,7 +163,8 @@ fun AppContent() {
             )
             val voiceViewModel: LiveVoiceViewModel = viewModel(key = "voice_$uid")
             PolyForgeStudioApp(
-                currentUser = activeUser,
+                userDisplayName = activeUser?.displayName,
+                userEmail = activeUser?.email,
                 studioViewModel = studioViewModel,
                 voiceViewModel = voiceViewModel
             )
@@ -169,14 +174,11 @@ fun AppContent() {
 
 @Composable
 fun PolyForgeStudioApp(
-    currentUser: FirebaseUser,
+    userDisplayName: String?,
+    userEmail: String?,
     studioViewModel: StudioViewModel,
     voiceViewModel: LiveVoiceViewModel
 ) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
-
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: ROUTE_FORGE
@@ -447,17 +449,10 @@ fun PolyForgeStudioApp(
                         LibraryScreen(
                             models = savedModels,
                             cloudModelsState = cloudModelsState,
-                            userDisplayName = currentUser.displayName,
-                            userEmail = currentUser.email,
+                            userDisplayName = userDisplayName,
+                            userEmail = userEmail,
                             syncErrorMessage = cloudSyncError,
                             onDismissSyncError = { studioViewModel.clearCloudSyncError() },
-                            onSignOut = {
-                                voiceViewModel.stopVoiceSession()
-                                signOutUser(
-                                    credentialManager = credentialManager,
-                                    scope = scope
-                                )
-                            },
                             onOpenModel = { studioViewModel.loadSavedModel(it, openViewer = true) },
                             onDeleteModel = { studioViewModel.deleteSavedModel(it) },
                             onGoToForge = { navigateTo(ROUTE_FORGE) }
