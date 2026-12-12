@@ -1,9 +1,13 @@
 package com.example.ui.components
 
 import android.app.Activity
+import android.content.ClipData
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
+import android.graphics.Bitmap
 import android.view.Surface
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -26,6 +30,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.RotateLeft
 import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.ViewInAr
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -44,6 +49,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -58,6 +64,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -68,7 +75,12 @@ import com.example.model.CompiledMesh
 import com.example.ui.screens.SensorFollower
 import com.example.ui.theme.StudioBorder
 import com.example.ui.theme.StudioSuccess
+import java.io.File
+import java.io.FileOutputStream
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * AR view backed by ARCore floor planes. The model is anchored where the user
@@ -91,6 +103,7 @@ fun FloorArView(
     var recenterTick by remember { mutableIntStateOf(0) }
     var deviceYaw by remember { mutableFloatStateOf(0f) }
     val displayRotation = remember { context.displayRotation() }
+    val scope = rememberCoroutineScope()
 
     val controller = remember(mesh) {
         ArFloorController(
@@ -220,6 +233,53 @@ fun FloorArView(
                         color = Color(0xFF9FB2CC),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        scope.launch {
+                            val bitmap = withContext(Dispatchers.IO) { controller.snapshot() }
+                            if (bitmap == null) {
+                                Toast.makeText(
+                                    context,
+                                    "Wait for the camera, then try again.",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                                return@launch
+                            }
+                            val file = withContext(Dispatchers.IO) { writeScreenshot(context, bitmap) }
+                            if (file == null) {
+                                Toast.makeText(
+                                    context,
+                                    "Could not save the screenshot.",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                                return@launch
+                            }
+                            val uri = FileProvider.getUriForFile(
+                                context,
+                                "${context.packageName}.fileprovider",
+                                file
+                            )
+                            val share = Intent(Intent.ACTION_SEND).apply {
+                                type = "image/png"
+                                putExtra(Intent.EXTRA_STREAM, uri)
+                                clipData = ClipData.newRawUri("AR screenshot", uri)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            context.startActivity(
+                                Intent.createChooser(share, "Share AR screenshot")
+                            )
+                        }
+                    },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("ar_share_screenshot_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Share,
+                        contentDescription = "Share AR screenshot",
+                        tint = Color.White
                     )
                 }
                 Surface(
@@ -441,6 +501,22 @@ fun FloorArView(
                 }
             }
         }
+    }
+}
+
+private fun writeScreenshot(context: Context, bitmap: Bitmap): File? {
+    return try {
+        val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+        dir.listFiles()?.forEach { file -> if (file.isFile) file.delete() }
+        val file = File(dir, "polyforge_ar_${System.currentTimeMillis()}.png")
+        FileOutputStream(file).use { out ->
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+        }
+        file
+    } catch (_: Exception) {
+        null
+    } finally {
+        bitmap.recycle()
     }
 }
 
