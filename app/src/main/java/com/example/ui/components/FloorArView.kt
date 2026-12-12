@@ -27,6 +27,7 @@ import androidx.compose.material.icons.automirrored.filled.RotateLeft
 import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.ViewInAr
+import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -135,7 +136,8 @@ fun FloorArView(
     }
 
     val placed = status.state == ArFloorState.PLACED ||
-        status.state == ArFloorState.TRACKING_LOST
+        status.state == ArFloorState.TRACKING_LOST ||
+        status.state == ArFloorState.PLACEMENT_LOST
 
     Box(
         modifier = modifier
@@ -228,6 +230,7 @@ fun FloorArView(
                         text = when (status.state) {
                             ArFloorState.PLACED -> "Anchored"
                             ArFloorState.TRACKING_LOST -> "Tracking lost"
+                            ArFloorState.PLACEMENT_LOST -> "Spot lost"
                             ArFloorState.READY -> "Floor found"
                             ArFloorState.ERROR -> "Error"
                             ArFloorState.SEARCHING -> "Finding floor"
@@ -261,6 +264,18 @@ fun FloorArView(
                     style = MaterialTheme.typography.bodyMedium,
                     color = if (status.state == ArFloorState.ERROR) Color(0xFFFF9AA2) else Color.White
                 )
+
+                if (status.state == ArFloorState.PLACEMENT_LOST) {
+                    Button(
+                        onClick = { controller.clearPlacement() },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("ar_place_again_button")
+                    ) {
+                        Text("Place again")
+                    }
+                }
 
                 if (status.state == ArFloorState.ERROR) {
                     Row(

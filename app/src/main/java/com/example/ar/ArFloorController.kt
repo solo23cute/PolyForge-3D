@@ -304,8 +304,6 @@ class ArFloorController(
                     }
                 }
             }
-        } else if (placedAnchor?.trackingState == TrackingState.TRACKING) {
-            anchorRebuildAttempts = 0
         }
 
         val request = pendingPlace.getAndSet(null)
@@ -322,45 +320,50 @@ class ArFloorController(
                     modelYawRad = yawTowardCamera(camera, hit.hitPose)
                     rotateOffsetRad = 0f
                     phoneYawRad = 0f
-                    setStatus(ArFloorState.PLACED, "Placed on the floor. Walk around to check it stays in place.")
+                    setStatus(ArFloorState.PLACED, MSG_PLACED)
                 } else {
                     setStatus(ArFloorState.READY, "No floor there. Tap a clear spot on the floor.")
                 }
             }
         }
 
+        // One decision per frame: the anchor state and the retry count give the
+        // status, so the two cannot disagree.
+        val currentAnchor = anchor
         var reticle: FloatArray? = null
-        if (anchor == null) {
+        val anchorMatrix: FloatArray?
+        if (currentAnchor == null) {
+            anchorMatrix = null
             if (!tracking) {
-                setStatus(ArFloorState.SEARCHING, "Move the phone slowly to find the floor.")
+                setStatus(ArFloorState.SEARCHING, MSG_FIND_FLOOR)
             } else {
                 val centerHit = findFloorHit(frame, viewportWidth * 0.5f, viewportHeight * 0.5f)
                 if (centerHit != null) {
                     reticle = FloatArray(16).also { centerHit.hitPose.toMatrix(it, 0) }
                     setStatus(ArFloorState.READY, "Floor found. Tap the floor to place the model.")
                 } else {
-                    setStatus(ArFloorState.SEARCHING, "Move the phone slowly to find the floor.")
+                    setStatus(ArFloorState.SEARCHING, MSG_FIND_FLOOR)
                 }
             }
-        }
-
-        val anchorMatrix = anchor?.let { placed ->
-            // Paused still holds position, so only a stopped anchor reads as lost.
-            if (placed.trackingState == TrackingState.STOPPED) {
-                setStatus(ArFloorState.TRACKING_LOST, "Tracking lost. Move the phone slowly.")
-            } else {
-                setStatus(
-                    ArFloorState.PLACED,
-                    "Placed on the floor. Walk around to check it stays in place."
-                )
-            }
-            if (recenterRequested && placed.trackingState == TrackingState.TRACKING) {
-                modelYawRad = yawTowardCamera(camera, placed.pose)
+        } else {
+            anchorMatrix = FloatArray(16).also { currentAnchor.pose.toMatrix(it, 0) }
+            if (recenterRequested && currentAnchor.trackingState == TrackingState.TRACKING) {
+                modelYawRad = yawTowardCamera(camera, currentAnchor.pose)
                 rotateOffsetRad = 0f
                 phoneYawRad = 0f
                 recenterRequested = false
             }
-            FloatArray(16).also { placed.pose.toMatrix(it, 0) }
+            when {
+                currentAnchor.trackingState == TrackingState.TRACKING -> {
+                    anchorRebuildAttempts = 0
+                    setStatus(ArFloorState.PLACED, MSG_PLACED)
+                }
+                // The camera must see the floor before we call the spot lost.
+                tracking && anchorRebuildAttempts >= MAX_ANCHOR_REBUILDS ->
+                    setStatus(ArFloorState.PLACEMENT_LOST, MSG_PLACEMENT_LOST)
+                else ->
+                    setStatus(ArFloorState.TRACKING_LOST, MSG_TRACKING_LOST)
+            }
         }
 
         renderer.drawScene(
@@ -447,5 +450,11 @@ class ArFloorController(
 
     private companion object {
         const val MAX_ANCHOR_REBUILDS = 5
+        const val MAX_DRAWN_PLANES = 4
+        const val MSG_FIND_FLOOR = "Move the phone slowly to find the floor."
+        const val MSG_PLACED = "Placed on the floor. Walk around to check it stays in place."
+        const val MSG_TRACKING_LOST = "Tracking lost. Move the phone slowly."
+        const val MSG_PLACEMENT_LOST =
+            "Could not recover this floor spot. Tap Place again and pick a new spot."
     }
 }
