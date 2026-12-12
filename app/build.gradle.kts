@@ -48,6 +48,13 @@ android {
 
   buildTypes {
     release {
+      // -Psideload=true keeps release signing and code, but uses the App Check
+      // debug provider so a build you install by hand can get a token.
+      buildConfigField(
+        "boolean",
+        "APP_CHECK_DEBUG_PROVIDER",
+        (providers.gradleProperty("sideload").orNull == "true").toString()
+      )
       isCrunchPngs = false
       isMinifyEnabled = false
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
@@ -55,13 +62,15 @@ android {
       // AI Studio.
       signingConfig = signingConfigs.getByName("release")
     }
-    // QA build: release code and release signing, plus the test crash.
+    // Test build: release code and release signing, plus the hidden test crash.
     // It is not the Play build, so a store version can never crash from a long press.
     create("qa") {
       initWith(getByName("release"))
+      buildConfigField("boolean", "APP_CHECK_DEBUG_PROVIDER", "true")
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
+      buildConfigField("boolean", "APP_CHECK_DEBUG_PROVIDER", "true")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("debugConfig")
