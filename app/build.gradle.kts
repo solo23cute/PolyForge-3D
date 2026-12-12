@@ -1,4 +1,5 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.util.Properties
 
 plugins {
   alias(libs.plugins.android.application)
@@ -6,6 +7,11 @@ plugins {
   alias(libs.plugins.google.devtools.ksp)
   alias(libs.plugins.secrets)
   alias(libs.plugins.google.services)
+}
+
+val versionFile = rootProject.file("version.properties")
+val versionProps = Properties().apply {
+  if (versionFile.exists()) versionFile.inputStream().use { load(it) }
 }
 
 android {
@@ -16,8 +22,8 @@ android {
     applicationId = "com.aistudio.polyforge3d.mrvqtz"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = versionProps.getProperty("versionCode", "1").toInt()
+    versionName = versionProps.getProperty("versionName", "1.0")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
