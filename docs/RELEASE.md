@@ -51,8 +51,8 @@ versionName=1.1.0
 
 - Normal release builds use the reCAPTCHA provider with the site key in
   `app/src/main/res/values/firebase_applet_config.xml`.
-- A build you install by hand may fail to get an App Check token. Firestore
-  rules do not require App Check today, but AI calls may do so later.
+- A build you install by hand may fail to get an App Check token. App Check
+  guards the AI calls only. The app has no login and no cloud database now.
 - Build a test copy that uses the debug provider:
 
 ```
