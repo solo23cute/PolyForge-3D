@@ -4,6 +4,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -58,6 +59,8 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.ai.configureAppCheck
+import com.example.crash.CrashReportHost
+import com.example.crash.CrashReporter
 import com.example.data.FirestoreModelRepository
 import com.example.ui.screens.ArViewerScreen
 import com.example.ui.screens.AuthScreen
@@ -102,13 +105,19 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        // Catch crashes before any other setup runs.
+        CrashReporter.install(this)
+
         // STEP 1: Configure App Check with launch intent before any UI or Firebase operations
         configureAppCheck(this, intent)
 
         enableEdgeToEdge()
         setContent {
             PolyForgeTheme {
-                AppContent()
+                Box(modifier = Modifier.fillMaxSize()) {
+                    AppContent()
+                    CrashReportHost()
+                }
             }
         }
     }

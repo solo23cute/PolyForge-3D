@@ -3,4 +3,5 @@
     <cache-path name="exports" path="exports/" />
     <files-path name="models" path="models/" />
     <files-path name="videos" path="videos/" />
+    <files-path name="crashes" path="crashes/" />
 </paths>
