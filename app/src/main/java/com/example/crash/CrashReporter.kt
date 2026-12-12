@@ -4,8 +4,6 @@ import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
 import androidx.core.content.FileProvider
 import java.io.File
 import java.io.PrintWriter
@@ -98,14 +96,6 @@ object CrashReporter {
                 ?.forEach { it.delete() }
             file
         }.getOrNull()
-    }
-
-    /** Crashes the app shortly, so the crash dialog can be checked on a phone. */
-    fun triggerTestCrash() {
-        Handler(Looper.getMainLooper()).postDelayed(
-            { throw IllegalStateException("Test crash from the Library screen") },
-            500L
-        )
     }
 
     internal fun clearAll(context: Context) {
