@@ -49,6 +49,12 @@ android {
       // AI Studio.
       signingConfig = signingConfigs.getByName("release")
     }
+    // QA build: release code and release signing, plus the test crash.
+    // It is not the Play build, so a store version can never crash from a long press.
+    create("qa") {
+      initWith(getByName("release"))
+      signingConfig = signingConfigs.getByName("release")
+    }
     debug {
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
