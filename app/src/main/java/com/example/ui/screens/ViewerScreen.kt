@@ -137,6 +137,7 @@ import com.example.ui.theme.StudioBorder
 import com.example.ui.theme.StudioSuccess
 import com.example.viewmodel.AiTextureUiState
 import com.example.viewmodel.ExportUiState
+import com.example.viewmodel.SkinVariantUiState
 import com.example.viewmodel.TextureUpscaleMode
 import com.example.viewmodel.TextureUpscaleUiState
 import java.util.Locale
@@ -179,6 +180,9 @@ fun ViewerScreen(
     onUpscaleTexture: (com.example.model.CustomTextureMap, Int, Int?, TextureUpscaleMode) -> Unit =
         { _, _, _, _ -> },
     onDismissTextureUpscaleState: () -> Unit = {},
+    skinVariantState: SkinVariantUiState = SkinVariantUiState.Idle,
+    onMakeSkinVariants: (com.example.model.CustomTextureMap) -> Unit = {},
+    onDismissSkinVariantState: () -> Unit = {},
     lodVariants: List<LodVariant> = emptyList(),
     activeLodTier: LodTier = LodTier.LOD0,
     customLodRatio: Float? = null,
@@ -834,7 +838,10 @@ fun ViewerScreen(
                     onDismissError = onDismissAiTextureError,
                     textureUpscaleState = textureUpscaleState,
                     onUpscaleTexture = onUpscaleTexture,
-                    onDismissUpscaleState = onDismissTextureUpscaleState
+                    onDismissUpscaleState = onDismissTextureUpscaleState,
+                    skinVariantState = skinVariantState,
+                    onMakeSkinVariants = onMakeSkinVariants,
+                    onDismissSkinVariantState = onDismissSkinVariantState
                 )
             }
 

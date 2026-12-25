@@ -64,6 +64,7 @@ import com.example.model.CustomTextureMap
 import com.example.ui.theme.StudioBorder
 import com.example.ui.theme.StudioSuccess
 import com.example.viewmodel.AiTextureUiState
+import com.example.viewmodel.SkinVariantUiState
 import com.example.viewmodel.TextureUpscaleMode
 import com.example.viewmodel.TextureUpscaleUiState
 import java.util.Locale
@@ -84,6 +85,9 @@ fun AiTextureGeneratorPanel(
     onUpscaleTexture: (CustomTextureMap, Int, Int?, TextureUpscaleMode) -> Unit =
         { _, _, _, _ -> },
     onDismissUpscaleState: () -> Unit = {},
+    skinVariantState: SkinVariantUiState = SkinVariantUiState.Idle,
+    onMakeSkinVariants: (CustomTextureMap) -> Unit = {},
+    onDismissSkinVariantState: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var promptText by rememberSaveable { mutableStateOf("") }
@@ -599,6 +603,92 @@ fun AiTextureGeneratorPanel(
                                 Icon(
                                     imageVector = Icons.Default.Close,
                                     contentDescription = "Dismiss upscale message"
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Skin variants ported from the UV Scan Skin Maker. One tap builds
+                // all 25 recolors of this texture into the swatch strip above,
+                // where each can be applied per section like any other texture.
+                val skinWorking = skinVariantState as? SkinVariantUiState.Working
+                val skinSuccess = skinVariantState as? SkinVariantUiState.Success
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.testTag("skin_variants_section")
+                ) {
+                    Text("Skin Variants", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        text = "Recolors this texture into the 25 UV Scan Skin Maker skins. " +
+                            "Eyes, whites and highlights keep their original colors.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedButton(
+                        onClick = { onMakeSkinVariants(activeTexture) },
+                        enabled = skinWorking == null && !isGenerating,
+                        border = BorderStroke(1.dp, StudioBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("make_skin_variants_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.AutoAwesome,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Make 25 Skins From This Texture", maxLines = 1)
+                    }
+
+                    if (skinWorking?.textureId == activeTexture.id) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.testTag("skin_variants_loading")
+                        ) {
+                            CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = "Building 25 skin variants...",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else if (skinSuccess != null && skinSuccess.textureId == activeTexture.id) {
+                        Surface(
+                            color = StudioSuccess.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, StudioSuccess.copy(alpha = 0.5f)),
+                            modifier = Modifier.testTag("skin_variants_success")
+                        ) {
+                            Text(
+                                text = "Made ${skinSuccess.skinCount} skin variants — " +
+                                    "tap one in the strip above to apply it to $targetSectionLabel.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = StudioSuccess,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    } else if (skinVariantState is SkinVariantUiState.Error) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.testTag("skin_variants_error")
+                        ) {
+                            Text(
+                                text = skinVariantState.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                onClick = onDismissSkinVariantState,
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Dismiss skin variant message"
                                 )
                             }
                         }

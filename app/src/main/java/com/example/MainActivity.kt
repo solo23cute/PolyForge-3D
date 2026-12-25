@@ -145,6 +145,7 @@ fun PolyForgeStudioApp(
     val aiTextureState by studioViewModel.aiTextureState.collectAsStateWithLifecycle()
     val generatedTextures by studioViewModel.generatedTextures.collectAsStateWithLifecycle()
     val textureUpscaleState by studioViewModel.textureUpscaleState.collectAsStateWithLifecycle()
+    val skinVariantState by studioViewModel.skinVariantState.collectAsStateWithLifecycle()
     val lodVariants by studioViewModel.lodVariants.collectAsStateWithLifecycle()
     val activeLodTier by studioViewModel.activeLodTier.collectAsStateWithLifecycle()
     val customLodRatio by studioViewModel.customLodRatio.collectAsStateWithLifecycle()
@@ -330,6 +331,13 @@ fun PolyForgeStudioApp(
                             },
                             onDismissTextureUpscaleState = {
                                 studioViewModel.dismissTextureUpscaleState()
+                            },
+                            skinVariantState = skinVariantState,
+                            onMakeSkinVariants = { texture ->
+                                studioViewModel.makeSkinVariants(texture)
+                            },
+                            onDismissSkinVariantState = {
+                                studioViewModel.dismissSkinVariantState()
                             },
                             lodVariants = lodVariants,
                             activeLodTier = activeLodTier,
