@@ -17,6 +17,7 @@ import com.example.export.ModelExporter
 import com.example.mesh.BlueprintJsonCodec
 import com.example.mesh.LodGeneratorEngine
 import com.example.mesh.MeshBuilder
+import com.example.mesh.SkinRecolorEngine
 import com.example.mesh.TextureUpscaler
 import com.example.mesh.UvUnwrapEngine
 import com.example.model.CompiledMesh
@@ -105,6 +106,13 @@ sealed interface TextureUpscaleUiState {
     data class Error(val message: String) : TextureUpscaleUiState
 }
 
+sealed interface SkinVariantUiState {
+    data object Idle : SkinVariantUiState
+    data class Working(val textureId: String) : SkinVariantUiState
+    data class Success(val textureId: String, val skinCount: Int) : SkinVariantUiState
+    data class Error(val message: String) : SkinVariantUiState
+}
+
 class StudioViewModel(
     private val appContext: Context
 ) : ViewModel() {
@@ -150,6 +158,9 @@ class StudioViewModel(
 
     private val _textureUpscaleState = MutableStateFlow<TextureUpscaleUiState>(TextureUpscaleUiState.Idle)
     val textureUpscaleState: StateFlow<TextureUpscaleUiState> = _textureUpscaleState.asStateFlow()
+
+    private val _skinVariantState = MutableStateFlow<SkinVariantUiState>(SkinVariantUiState.Idle)
+    val skinVariantState: StateFlow<SkinVariantUiState> = _skinVariantState.asStateFlow()
 
     private var lodSourceMesh: CompiledMesh? = null
 
@@ -698,6 +709,46 @@ class StudioViewModel(
     fun dismissTextureUpscaleState() {
         if (_textureUpscaleState.value !is TextureUpscaleUiState.Working) {
             _textureUpscaleState.value = TextureUpscaleUiState.Idle
+        }
+    }
+
+    /**
+     * Builds the 25 UV Scan Skin Maker recolor variants of [texture] and adds
+     * them to the generated texture strip, where each one can be applied to
+     * any section like any other custom texture.
+     */
+    fun makeSkinVariants(texture: CustomTextureMap) {
+        if (_skinVariantState.value is SkinVariantUiState.Working) return
+        if (_currentMesh.value == null) {
+            _skinVariantState.value = SkinVariantUiState.Error("Load or generate a 3D model first.")
+            return
+        }
+
+        viewModelScope.launch {
+            _skinVariantState.value = SkinVariantUiState.Working(texture.id)
+            try {
+                val skins = withContext(Dispatchers.Default) {
+                    SkinRecolorEngine.makeSkins(texture)
+                }
+                val finished = withContext(Dispatchers.IO) {
+                    skins.map { skin -> skin.copy(pngBytes = encodePng(skin)) }
+                }
+                _generatedTextures.value = (finished + _generatedTextures.value).take(36)
+                _skinVariantState.value = SkinVariantUiState.Success(texture.id, finished.size)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Skin variant generation failed", e)
+                _skinVariantState.value = SkinVariantUiState.Error(
+                    e.localizedMessage ?: "Skin variant generation failed."
+                )
+            }
+        }
+    }
+
+    fun dismissSkinVariantState() {
+        if (_skinVariantState.value !is SkinVariantUiState.Working) {
+            _skinVariantState.value = SkinVariantUiState.Idle
         }
     }
 
